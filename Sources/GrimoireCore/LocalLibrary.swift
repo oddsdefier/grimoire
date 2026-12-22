@@ -33,9 +33,9 @@ enum LocalLibraryError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .missingName: "Give this spell a name before saving."
-        case .tooLarge: "The name or Markdown is too long (limits: 120 characters and 512 KiB)."
-        case .invalidFile: "Some local spell files couldn’t be read. They weren’t changed."
+        case .missingName: "Enter a name."
+        case .tooLarge: "Too long. Limits: 120-character name, 512 KB text."
+        case .invalidFile: "Some spells can’t be read. Their files are unchanged."
         }
     }
 }
@@ -78,7 +78,7 @@ public final class LocalLibrary {
             skills = []
             warning = nil
         } catch {
-            warning = error.localizedDescription
+            warning = error.message(or: "Can’t read local spells. Check folder access.")
         }
     }
 

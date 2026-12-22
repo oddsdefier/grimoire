@@ -4,8 +4,8 @@ import SwiftUI
 
 /// A 32 pt button that takes clicks in a 40 pt area. Keep 8 pt between buttons so areas never overlap.
 struct ActionButtonStyle: PrimitiveButtonStyle {
-    /// `quiet` is an icon with no fill until the pointer is over it.
-    enum Kind { case primary, secondary, icon, quiet }
+    /// `icon` has no fill until the pointer is over it.
+    enum Kind { case primary, secondary, icon }
 
     fileprivate static let hitMargin: CGFloat = 4
     private let kind: Kind
@@ -29,7 +29,7 @@ private struct ActionButtonFace: ButtonStyle {
 }
 
 @MainActor
-private final class HoverState: ObservableObject {
+final class HoverState: ObservableObject {
     @Published var inside = false
 }
 
@@ -41,20 +41,19 @@ private struct ActionButtonBody: View {
     let kind: ActionButtonStyle.Kind
     let configuration: ButtonStyleConfiguration
 
-    private var iconOnly: Bool { kind == .icon || kind == .quiet }
+    private var iconOnly: Bool { kind == .icon }
     private var hovered: Bool { hover.inside && enabled }
 
     private var fill: Color {
         switch kind {
-        // The selection colour keeps white text readable. The plain accent colour does not.
-        case .primary: Color(nsColor: .selectedContentBackgroundColor)
-        case .secondary, .icon: Color.primary.opacity(hovered ? 0.15 : 0.08)
-        case .quiet: Color.primary.opacity(hovered ? 0.1 : 0)
+        case .primary: .brandFill
+        case .secondary: Color.primary.opacity(hovered ? 0.15 : 0.08)
+        case .icon: Color.primary.opacity(hovered ? 0.1 : 0)
         }
     }
 
     private var foreground: Color {
-        if kind == .primary { return Color(nsColor: .alternateSelectedControlTextColor) }
+        if kind == .primary { return .white }
         return configuration.role == .destructive ? .red : .primary
     }
 

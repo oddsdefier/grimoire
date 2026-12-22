@@ -45,6 +45,9 @@ struct LibraryCache {
 
 @MainActor @Observable
 public final class LibrarySync {
+    public enum Phase: Sendable { case idle, connecting, synced, failed }
+
+    public private(set) var phase = Phase.idle
     public private(set) var source: Source?
     public private(set) var library: CachedLibrary?
     public private(set) var status = "Choose a source"
@@ -71,6 +74,7 @@ public final class LibrarySync {
         source = next
         library = next.flatMap(cache.load)
         cacheWarning = nil
+        phase = .idle
         status = "Choose a source"
         refresh()
     }
@@ -78,6 +82,7 @@ public final class LibrarySync {
     public func refresh() {
         guard let source else { return }
         task?.cancel()
+        phase = .connecting
         status = "Connecting…"
         let transport = connection(source)
         let minimum = initialDelay
@@ -97,7 +102,8 @@ public final class LibrarySync {
                     }
                 } catch {
                     guard !Task.isCancelled, let self else { return }
-                    self.status = error.localizedDescription
+                    self.phase = .failed
+                    self.status = error.message(or: "Couldn’t sync. Check the source helper.")
                     if started.duration(to: .now) > .seconds(30) {
                         delay = minimum
                     }
@@ -135,12 +141,13 @@ public final class LibrarySync {
         try snapshot.validate()
         let next = CachedLibrary(snapshot: snapshot, syncedAt: Date())
         library = next
+        phase = .synced
         status = "Up to date"
         do {
             try cache.store(next, for: source)
             cacheWarning = nil
         } catch {
-            cacheWarning = "Couldn’t save the offline copy: \(error.localizedDescription)"
+            cacheWarning = "Offline copy not saved. Check disk space."
         }
     }
 

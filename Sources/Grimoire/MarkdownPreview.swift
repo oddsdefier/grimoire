@@ -12,6 +12,7 @@ private final class KeyScroller: NSObject, ObservableObject {
     private var glide = ScrollGlide()
     private var link: CADisplayLink?
     private var lastFrame: CFTimeInterval = 0
+    private var seeksEnd = false
 
     func attach(_ view: NSScrollView) {
         guard view !== scrollView else { return }
@@ -23,16 +24,21 @@ private final class KeyScroller: NSObject, ObservableObject {
                                                name: NSScrollView.willStartLiveScrollNotification, object: view)
     }
 
-    func scroll(_ key: KeyEquivalent, animated: Bool) -> Bool {
+    func scroll(_ press: KeyPress, animated: Bool) -> Bool {
         guard let scrollView else { return false }
+        seeksEnd = press.key == .end
         let step: CGFloat = 60
         // Keep one step visible after a page turn.
         let page = max(0, scrollView.contentView.bounds.height - step)
-        switch key {
+        switch press.key {
         case .upArrow: glide.add(-step)
         case .downArrow: glide.add(step)
         case .pageUp: glide.add(-page)
         case .pageDown: glide.add(page)
+        case .space: glide.add(press.modifiers.contains(.shift) ? -page : page)
+        case .home, .end:
+            glide.stop()
+            glide.add(distance(toEnd: seeksEnd))
         default: return false
         }
         if !animated {
@@ -57,7 +63,18 @@ private final class KeyScroller: NSObject, ObservableObject {
         let elapsed = min(max(link.targetTimestamp - lastFrame, 0), 1.0 / 30)
         lastFrame = link.targetTimestamp
         let moved = move(by: glide.advance(by: elapsed))
-        if !moved || !glide.isActive { stop() }
+        guard !moved || !glide.isActive else { return }
+        // The page can grow while it scrolls, because blocks load late.
+        let rest = seeksEnd ? distance(toEnd: true) : 0
+        if rest > 1 { glide.add(rest) } else { stop() }
+    }
+
+    private func distance(toEnd: Bool) -> CGFloat {
+        guard let scrollView, let document = scrollView.documentView else { return 0 }
+        let clip = scrollView.contentView
+        let far = document.frame.height * (toEnd == clip.isFlipped ? 1 : -1)
+        let offset = clip.constrainBoundsRect(clip.bounds.offsetBy(dx: 0, dy: far)).minY - clip.bounds.minY
+        return clip.isFlipped ? offset : -offset
     }
 
     /// Returns false at the top or bottom edge.
@@ -83,8 +100,8 @@ private struct ReadingScrollView<Content: View>: View {
             content.thinScrollbars { [weak scroller] in scroller?.attach($0) }
         }
         .focusable()
-        .onKeyPress(keys: [.upArrow, .downArrow, .pageUp, .pageDown]) { press in
-            scroller.scroll(press.key, animated: !reduceMotion) ? .handled : .ignored
+        .onKeyPress(keys: [.upArrow, .downArrow, .pageUp, .pageDown, .space, .home, .end]) { press in
+            scroller.scroll(press, animated: !reduceMotion) ? .handled : .ignored
         }
         .onDisappear { scroller.stop() }
     }
@@ -97,9 +114,6 @@ struct SpellMetadata: View {
     var body: some View {
         ReadingScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Spell metadata")
-                    .font(.uiHeading)
-                    .accessibilityAddTraits(.isHeader)
                 ForEach(fields.indices, id: \.self) { index in
                     VStack(alignment: .leading, spacing: 3) {
                         Text(verbatim: fields[index].name)
@@ -125,19 +139,100 @@ struct SpellMetadata: View {
     }
 }
 
+@MainActor
+private final class DescriptionState: ObservableObject {
+    @Published var expanded = false
+    @Published var truncated = false
+}
+
+/// Shows two lines. A click shows the rest.
+private struct SpellDescription: View {
+    let text: String
+    @ObservedObject var state: DescriptionState
+
+    var body: some View {
+        ZStack(alignment: .leading) {
+            if state.truncated || state.expanded {
+                Button { state.expanded.toggle() } label: { label.contentShape(Rectangle()) }
+                    .buttonStyle(.plain)
+                    .focusable(false)
+                    .help(state.expanded ? "Show less" : "Show full description")
+                    .accessibilityLabel(text)
+                    .accessibilityHint(state.expanded ? "Shows less" : "Shows the full description")
+            } else {
+                label
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            // The second view appears only when the full text does not fit.
+            ViewThatFits(in: .vertical) {
+                Text(verbatim: text).lineSpacing(3).fixedSize(horizontal: false, vertical: true).hidden()
+                Color.clear
+                    .onAppear { state.truncated = true }
+                    .onDisappear { state.truncated = false }
+            }
+            .accessibilityHidden(true)
+            .allowsHitTesting(false)
+        }
+        .font(.uiBody)
+    }
+
+    private var label: some View {
+        Text(verbatim: text)
+            .lineSpacing(3)
+            .foregroundStyle(Color.quietText)
+            .lineLimit(state.expanded ? nil : 2)
+            .multilineTextAlignment(.leading)
+    }
+}
+
+@MainActor
+private final class TableEdge: ObservableObject {
+    @Published var hasMore = false
+}
+
+/// Scrolls sideways. The trailing edge fades while more columns wait there.
+private struct WideTable<Content: View>: View {
+    let width: CGFloat
+    @ViewBuilder let content: Content
+    @StateObject private var edge = TableEdge()
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            content
+                .frame(width: width)
+                .thinScrollbars()
+                .background {
+                    GeometryReader { proxy in
+                        let visible = proxy.bounds(of: .scrollView(axis: .horizontal))
+                        Color.clear.onChange(of: (visible?.maxX ?? width) < width - 1, initial: true) { _, more in
+                            edge.hasMore = more
+                        }
+                    }
+                }
+        }
+        .mask {
+            HStack(spacing: 0) {
+                Color.black
+                LinearGradient(colors: [.black, .black.opacity(edge.hasMore && contrast != .increased ? 0 : 1)],
+                               startPoint: .leading, endPoint: .trailing)
+                    .frame(width: 40)
+            }
+        }
+    }
+}
+
 struct MarkdownPreview: View {
     let document: MarkdownPreviewDocument
+    @StateObject private var description = DescriptionState()
 
     var body: some View {
         ReadingScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                if let description = document.header.description {
-                    Text(verbatim: description)
-                        .font(.uiBody)
-                        .lineSpacing(3)
-                        .foregroundStyle(Color.quietText)
-                        .lineLimit(2)
-                        .help(description)
+                if let text = document.header.description {
+                    SpellDescription(text: text, state: description)
                         .padding(.bottom, 16)
                 }
                 ForEach(document.blocks.indices, id: \.self) { index in
@@ -225,9 +320,7 @@ struct MarkdownPreview: View {
 
         Group {
             if columns > 2 {
-                ScrollView(.horizontal) {
-                    body.frame(width: CGFloat(columns) * 180).thinScrollbars()
-                }
+                WideTable(width: CGFloat(columns) * 180) { body }
             } else {
                 body
             }
@@ -249,6 +342,10 @@ struct MarkdownPreview: View {
                 text[range].font = code
                 text[range].backgroundColor = .primary.opacity(0.1)
             }
+        }
+        // Colour alone does not mark a link for every reader.
+        for (link, range) in content.runs[\.link] where link != nil {
+            text[range].underlineStyle = .single
         }
         return Text(text)
     }
@@ -278,10 +375,10 @@ private struct CodeSample: View {
         let syntax = CodeSyntax(language: language)
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 0) {
-                Label(syntax.label, systemImage: "chevron.left.forwardslash.chevron.right")
+                Text(syntax.label)
                 Spacer(minLength: 8)
                 Button("Copy code", systemImage: state.copied ? "checkmark" : "doc.on.doc", action: copy)
-                    .buttonStyle(ActionButtonStyle(.quiet))
+                    .buttonStyle(ActionButtonStyle(.icon))
                 .help("Copy code")
                 .accessibilityLabel("Copy \(syntax.label) code")
             }
@@ -292,15 +389,14 @@ private struct CodeSample: View {
             .padding(.vertical, 2)
             .background(Color.primary.opacity(0.05))
             Divider()
-            ScrollView(.horizontal) {
-                Text(state.coloured(text, language) { coloured(syntax) })
-                    .font(.readingCode)
-                    .lineSpacing(4)
-                    .foregroundStyle(Color.primary)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .padding(12)
-                    .thinScrollbars()
-            }
+            // Long lines wrap. Copy keeps the original lines.
+            Text(state.coloured(text, language) { coloured(syntax) })
+                .font(.readingCode)
+                .lineSpacing(4)
+                .foregroundStyle(Color.primary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
         }
         .background(Color.primary.opacity(0.04))
         .clipShape(RoundedRectangle(cornerRadius: 8))

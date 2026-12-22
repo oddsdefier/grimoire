@@ -7,17 +7,6 @@ import ServiceManagement
 import SwiftUI
 import UniformTypeIdentifiers
 
-extension Shortcut {
-    var key: UInt32? {
-        switch self {
-        case .g: UInt32(kVK_ANSI_G)
-        case .k: UInt32(kVK_ANSI_K)
-        case .j: UInt32(kVK_ANSI_J)
-        case .off: nil
-        }
-    }
-}
-
 @MainActor @Observable
 final class AppModel {
     let sync: LibrarySync
@@ -32,6 +21,7 @@ final class AppModel {
     var focusRequest = 0
     var settingsRequest = 0
     @ObservationIgnored var configureShortcut: ((Shortcut) -> Bool)?
+    @ObservationIgnored var closeAfterCopy: (() -> Void)?
 
     init() {
         let directory = URL.applicationSupportDirectory.appending(path: "Grimoire", directoryHint: .isDirectory)
@@ -49,7 +39,19 @@ final class AppModel {
             sync.choose(preferences.activeSource)
             settingsError = nil
         } catch {
-            settingsError = error.localizedDescription
+            settingsError = preferences.warning ?? error.message(or: "Couldn’t switch library. Check disk space.")
+        }
+    }
+
+    /// Returns false if the pin is not saved. The footer then shows the error.
+    func setPinned(_ pinned: Bool, _ id: String) -> Bool {
+        do {
+            try preferences.setPinned(pinned, id)
+            settingsError = nil
+            return true
+        } catch {
+            settingsError = preferences.warning ?? error.message(or: "Couldn’t save the pin. Check disk space.")
+            return false
         }
     }
 
@@ -65,18 +67,26 @@ final class AppModel {
         try sync.clearCache(for: source)
     }
 
-    func setShortcut(_ next: Shortcut) {
-        guard next != shortcut else { return }
+    func pauseShortcut() { _ = configureShortcut?(.off) }
+
+    func resumeShortcut() {
+        if configureShortcut?(shortcut) != true { shortcutError = "Shortcut isn’t available. Choose another." }
+    }
+
+    /// Returns false if the shortcut is not in use. `shortcutError` then says why.
+    func setShortcut(_ next: Shortcut) -> Bool {
         guard configureShortcut?(next) == true else {
-            shortcutError = "That shortcut couldn’t be registered. Try another."
-            return
+            shortcutError = "Shortcut isn’t available. Choose another."
+            return false
         }
         do {
             try preferences.setShortcut(next)
             shortcutError = nil
+            return true
         } catch {
-            _ = configureShortcut?(shortcut)
-            shortcutError = "Couldn’t save shortcut: \(error.localizedDescription)"
+            pauseShortcut()
+            shortcutError = preferences.warning ?? error.message(or: "Couldn’t save the shortcut. Check disk space.")
+            return false
         }
     }
 
@@ -105,13 +115,31 @@ final class AppModel {
 
 }
 
+extension NSPopover {
+    /// Hides the arrow on every popover, including the ones that SwiftUI makes.
+    /// AppKit has no public option for this. The check keeps the app safe if this one goes away.
+    @MainActor static func hideArrows() {
+        NotificationCenter.default.addObserver(forName: willShowNotification, object: nil, queue: nil) { note in
+            guard let popover = note.object as? NSPopover,
+                  popover.responds(to: NSSelectorFromString("setShouldHideAnchor:")) else { return }
+            popover.setValue(true, forKey: "shouldHideAnchor")
+        }
+    }
+}
+
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var item: NSStatusItem!
     private let popover = NSPopover()
     private let model = AppModel()
     private var hotKey: EventHotKeyRef?
+    private var registered = Shortcut.off
+    private var escapeKey: EventHotKeyRef?
+    private var keyMonitor: Any?
     private var handler: EventHandlerRef?
+    /// The app that gets the keyboard back when the panel closes.
+    private var lastApp: NSRunningApplication?
+    private var iconReset: Task<Void, Never>?
     private let signature: OSType = 0x4752494d
 
     func applicationWillFinishLaunching(_ notification: Notification) {
@@ -131,20 +159,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         popover.behavior = .transient
         // People open this often from the keyboard, so it appears at once.
         popover.animates = false
+        popover.delegate = self
+        NSPopover.hideArrows()
         popover.contentViewController = NSHostingController(rootView: LibraryView(model: model))
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(woke(_:)), name: NSWorkspace.didWakeNotification, object: nil
         )
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(appActivated), name: NSWorkspace.didActivateApplicationNotification, object: nil
+        )
+        appActivated()
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            MainActor.assumeIsolated {
+                guard let self else { return false }
+                if self.closes(on: event) { return true }
+                if self.typesInPanel(event) { self.focusSearchField() }
+                return false
+            } ? nil : event
+        }
+        model.closeAfterCopy = { [weak self] in
+            self?.closePanel()
+            self?.showCopied()
+        }
         var event = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        let result = InstallEventHandler(GetApplicationEventTarget(), { _, _, context in
+        let result = InstallEventHandler(GetApplicationEventTarget(), { _, event, context in
             guard let context else { return OSStatus(eventNotHandledErr) }
+            var id = EventHotKeyID()
+            GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+                              nil, MemoryLayout<EventHotKeyID>.size, nil, &id)
+            let key = Int(id.id)
             let owner = Unmanaged<AppDelegate>.fromOpaque(context).takeUnretainedValue()
-            Task { @MainActor in owner.togglePopover() }
+            // macOS can refuse to activate the app if this waits for a later turn.
+            MainActor.assumeIsolated { key == kVK_Escape ? owner.sendEscape() : owner.togglePopover() }
             return noErr
         }, 1, &event, Unmanaged.passUnretained(self).toOpaque(), &handler)
         model.configureShortcut = { [weak self] in self?.register($0) == true }
         if result != noErr || !register(model.shortcut) {
-            model.shortcutError = "The global shortcut isn’t available. Try another in Settings."
+            model.shortcutError = "Shortcut isn’t available. Choose another."
         }
         if !model.launchAtLogin {
             DispatchQueue.main.async { [weak self] in self?.showPopover() }
@@ -158,23 +209,113 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         if let hotKey { UnregisterEventHotKey(hotKey) }
+        if let escapeKey { UnregisterEventHotKey(escapeKey) }
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         if let handler { RemoveEventHandler(handler) }
         NSWorkspace.shared.notificationCenter.removeObserver(self)
     }
 
     private func register(_ shortcut: Shortcut) -> Bool {
+        // macOS refuses the same shortcut twice.
+        guard shortcut != registered else { return true }
         var next: EventHotKeyRef?
-        if let key = shortcut.key {
+        if !shortcut.isOff {
             guard handler != nil else { return false }
             let code = RegisterEventHotKey(
-                key, UInt32(optionKey | cmdKey), EventHotKeyID(signature: signature, id: key),
+                UInt32(shortcut.code), shortcut.carbonModifiers, EventHotKeyID(signature: signature, id: 1),
                 GetApplicationEventTarget(), 0, &next
             )
             guard code == noErr else { return false }
         }
         if let hotKey { UnregisterEventHotKey(hotKey) }
         hotKey = next
+        registered = shortcut
         return true
+    }
+
+    @objc private func appActivated() {
+        if let app = NSWorkspace.shared.frontmostApplication, app != .current { lastApp = app }
+        updateEscapeKey()
+    }
+
+    /// macOS can keep another app in front of the open panel. That app then gets the keys.
+    /// The panel borrows Escape for that time only, so Escape always closes it.
+    private func updateEscapeKey() {
+        let borrows = popover.isShown && NSWorkspace.shared.frontmostApplication?.processIdentifier != getpid()
+        if borrows, escapeKey == nil {
+            RegisterEventHotKey(UInt32(kVK_Escape), 0, EventHotKeyID(signature: signature, id: UInt32(kVK_Escape)),
+                                GetApplicationEventTarget(), 0, &escapeKey)
+        } else if !borrows, let key = escapeKey {
+            UnregisterEventHotKey(key)
+            escapeKey = nil
+        }
+    }
+
+    func popoverDidShow(_ notification: Notification) { updateEscapeKey() }
+    func popoverDidClose(_ notification: Notification) { updateEscapeKey() }
+
+    /// Sends Escape to the key window. A sheet or a small popover then closes before the panel.
+    private func sendEscape() {
+        guard let window = NSApp.keyWindow ?? popover.contentViewController?.view.window,
+              let event = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, characters: "\u{1b}",
+                charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: UInt16(kVK_Escape)
+              ) else { return }
+        NSApp.postEvent(event, atStart: false)
+    }
+
+    /// Closes the panel on Escape, whatever view has focus. Sheets, small popovers, and text input keep their own Escape.
+    private func closes(on event: NSEvent) -> Bool {
+        guard event.keyCode == UInt16(kVK_Escape), popover.isShown,
+              event.modifierFlags.isDisjoint(with: [.command, .option, .control, .shift]),
+              let window = popover.contentViewController?.view.window,
+              event.window === window, window.attachedSheet == nil,
+              window.childWindows?.contains(where: \.isVisible) != true,
+              (window.firstResponder as? NSTextView)?.hasMarkedText() != true else { return false }
+        closePanel()
+        return true
+    }
+
+    /// Closes the panel and gives the keyboard back, so a paste goes to the right place.
+    /// A click outside does not come here, because that click already picks the next app.
+    private func closePanel() {
+        popover.close()
+        if NSWorkspace.shared.frontmostApplication == .current { lastApp?.activate() }
+    }
+
+    /// True for text that no field takes. Space scrolls the preview, so it stays there.
+    private func typesInPanel(_ event: NSEvent) -> Bool {
+        guard popover.isShown, let window = popover.contentViewController?.view.window,
+              event.window === window, window.attachedSheet == nil,
+              event.modifierFlags.isDisjoint(with: [.command, .control, .function]),
+              (window.firstResponder as? NSTextView)?.isEditable != true else { return false }
+        if event.keyCode == UInt16(kVK_Delete) { return true }
+        guard let typed = event.characters?.unicodeScalars, !typed.isEmpty else { return false }
+        return typed.allSatisfy { !$0.properties.isWhitespace && $0.properties.generalCategory != .control }
+    }
+
+    /// The caret goes to the end now, so the key that is on its way adds to the search.
+    private func focusSearchField() {
+        func field(in view: NSView) -> NSTextField? {
+            if let field = view as? NSTextField, field.isEditable { return field }
+            return view.subviews.lazy.compactMap(field).first
+        }
+        guard let root = popover.contentViewController?.view, let search = field(in: root),
+              root.window?.makeFirstResponder(search) == true, let editor = search.currentEditor() else { return }
+        editor.selectedRange = NSRange(location: (editor.string as NSString).length, length: 0)
+    }
+
+    /// Shows a check in the menu bar for a moment.
+    private func showCopied() {
+        iconReset?.cancel()
+        let check = NSImage(systemSymbolName: "checkmark", accessibilityDescription: "Copied")
+        check?.isTemplate = true
+        item.button?.image = check
+        iconReset = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1.2))
+            if !Task.isCancelled { self?.item.button?.image = grimoireMenuIcon() }
+        }
     }
 
     @objc private func woke(_ notification: Notification) { model.sync.refresh() }
@@ -224,7 +365,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let window = NSMenu(title: "Window")
         window.addItem(command("Show Library", #selector(showPopover), "0"))
-        window.addItem(withTitle: "Close", action: #selector(NSWindow.performClose), keyEquivalent: "w")
+        window.addItem(command("Close", #selector(closeWindow), "w"))
 
         let main = NSMenu()
         for menu in [app, edit, window] {
@@ -250,19 +391,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func togglePopover() {
         if popover.isShown {
-            popover.performClose(nil)
+            closePanel()
         } else {
             showPopover()
         }
     }
 
+    @objc private func closeWindow() {
+        if let key = NSApp.keyWindow, key !== popover.contentViewController?.view.window {
+            key.performClose(nil)
+        } else if popover.isShown {
+            closePanel()
+        }
+    }
+
     @objc private func showPopover() {
         guard !popover.isShown, let button = item?.button, let view = popover.contentViewController?.view else { return }
-        NSApp.activate()
+        // The plain form can leave another app in front. The keys then go to that app.
+        NSApp.activate(ignoringOtherApps: true)
         // AppKit keeps the previous opening size after SwiftUI resizes the reader.
         popover.contentSize = view.fittingSize
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         view.window?.makeKey()
+        // AppKit hides an open sheet with the panel, but does not show it again.
+        if let sheet = view.window?.attachedSheet, !sheet.isVisible { sheet.makeKeyAndOrderFront(nil) }
         model.focusRequest += 1
     }
 }

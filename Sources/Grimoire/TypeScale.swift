@@ -12,6 +12,8 @@ extension Font {
     static let uiSearch = Font.system(size: 15)
     /// Pane and section titles.
     static let uiHeading = Font.system(size: 15)
+    /// The spell title. Its colors need larger letters than a plain heading.
+    static let uiSpellTitle = Font.system(size: 17)
     /// Sheet titles.
     static let uiTitle = Font.system(size: 20)
 
@@ -33,6 +35,35 @@ extension Font {
 }
 
 extension Color {
+    /// Indigo fill for the selected row and the main button. White text on it gives at least 5:1.
+    static let brandFill = adaptive(light: 0x4B45C6, dark: 0x5751D3)
+    /// Indigo for small marks on the window background.
+    static let brandMark = adaptive(light: 0x4B45C6, dark: 0xA5A1FF)
+    /// Indigo for link text. It is lighter in dark mode, because thin text needs more contrast.
+    static let brandText = adaptive(light: 0x4B45C6, dark: 0xBDBAFF)
+
+    /// Error text at 12 pt. The system red is too weak at this size.
+    static let errorText = adaptive(light: 0xB3261E, dark: 0xFF8A7A)
+
+    /// The spell title goes from cyan to violet, pink and orange.
+    /// All four colors have about the same brightness, so no letter fades.
+    static let spellTitle = LinearGradient(
+        gradient: Gradient(colors: [
+            adaptive(light: 0x03556E, dark: 0x7FDFFA),
+            adaptive(light: 0x5B2FAB, dark: 0xD0BCFF),
+            adaptive(light: 0x961B5E, dark: 0xFFB0D0),
+            adaptive(light: 0x8A3700, dark: 0xFFB98A),
+        ]),
+        startPoint: .leading, endPoint: .trailing)
+
+    private static func adaptive(light: UInt32, dark: UInt32) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let hex = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
+            return NSColor(srgbRed: CGFloat(hex >> 16 & 0xFF) / 255, green: CGFloat(hex >> 8 & 0xFF) / 255,
+                           blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
+        })
+    }
+
     /// Supporting text. The system secondary color gives only about 3:1 in light mode, and small text needs 4.5:1.
     static let quietText = Color(nsColor: NSColor(name: nil) { appearance in
         let names: [NSAppearance.Name] = [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua]

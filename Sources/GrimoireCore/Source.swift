@@ -36,14 +36,14 @@ public enum SourceError: LocalizedError, Sendable {
 
     public var errorDescription: String? {
         switch self {
-        case .hostname: "Enter the full Tailscale Serve hostname, such as mac.example.ts.net."
-        case .invalidResponse: "Unexpected response from the spell source."
-        case .invalidSnapshot: "The source returned an invalid or unsupported spell library."
-        case .incomplete: "The connection to the source was interrupted."
-        case .tooLarge: "The source response exceeded the size limit."
-        case .status(401), .status(403): "Access denied. Check your tailnet policy for this source."
-        case .status(503): "The source helper can’t read the spell folder. Check its logs."
-        case .status(let code): "The spell source returned HTTP \(code). Check Tailscale Serve and the source helper."
+        case .hostname: "Enter a full hostname, like mac.tailnet.ts.net."
+        case .invalidResponse: "Unexpected reply. Check the source helper."
+        case .invalidSnapshot: "The library is invalid. Check the source helper."
+        case .incomplete: "Connection interrupted. Retrying…"
+        case .tooLarge: "The library is too large. Share fewer spells."
+        case .status(401), .status(403): "Access denied. Check your tailnet policy."
+        case .status(503): "The source can’t read its folder. Check the helper logs."
+        case .status: "The source failed. Check Tailscale Serve."
         }
     }
 }

@@ -10,7 +10,7 @@ import Testing
     #expect(store.warning == nil)
     var draft = LocalSkill()
     let error = #expect(throws: LocalLibraryError.self) { try store.save(draft) }
-    #expect(error?.localizedDescription == "Give this spell a name before saving.")
+    #expect(error?.localizedDescription == "Enter a name.")
     draft.name = "  My skill  "
     draft.markdown = "Unfinished"
     try store.save(draft)

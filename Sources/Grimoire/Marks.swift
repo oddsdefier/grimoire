@@ -28,10 +28,9 @@ func grimoireMenuIcon() -> NSImage {
 
 struct SpellMark: View {
     @Environment(\.colorSchemeContrast) private var contrast
-    let isDraft: Bool
 
     var body: some View {
-        Image(systemName: isDraft ? "scroll" : "scroll.fill")
+        Image(systemName: "scroll")
             .resizable()
             .scaledToFit()
             .fontWeight(contrast == .increased ? .regular : .light)

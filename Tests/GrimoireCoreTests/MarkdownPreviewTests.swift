@@ -92,6 +92,39 @@ import Testing
     #expect(document.blocks.contains { String($0.text.characters).contains("<div>Literal HTML</div>") })
 }
 
+@Test func skillPreviewLinksBareWebAddresses() throws {
+    let document = MarkdownPreviewDocument("""
+    See https://example.com/a_b?c=1. Read SKILL.md, `https://code.example`, or [https://shown.example](https://real.example).
+
+    Next https://second.example
+
+    Last
+
+    ```
+    https://block.example
+    ```
+
+    | Site |
+    | --- |
+    | https://table.example |
+    """)
+
+    func links(_ text: AttributedString) -> [String] {
+        text.runs[\.link].compactMap { link, range in link.map { "\(String(text[range].characters)) \($0)" } }
+    }
+    try #require(document.blocks.count == 5)
+    #expect(links(document.blocks[0].text) == [
+        "https://example.com/a_b?c=1 https://example.com/a_b?c=1", "https://shown.example https://real.example",
+    ])
+    #expect(links(document.blocks[1].text) == ["https://second.example https://second.example"])
+    #expect(links(document.blocks[3].text).isEmpty)
+    guard case .table(let rows) = document.blocks[4].kind else {
+        Issue.record("Expected a table")
+        return
+    }
+    #expect(rows.flatMap { $0 }.flatMap(links) == ["https://table.example https://table.example"])
+}
+
 @Test(arguments: [
     ("author: Emil", "Emil"),
     ("metadata:\n  version: 2\n  author: \"Emil K\"", "Emil K"),

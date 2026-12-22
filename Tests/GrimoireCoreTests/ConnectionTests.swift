@@ -50,6 +50,7 @@ private actor FakeSource: LibrarySource {
     await transport.set(.failure(.status(403)))
     sync.refresh()
     try await eventually { sync.status.contains("denied") }
+    #expect(sync.phase == .failed)
     #expect(sync.library?.snapshot.skills.first?.markdown == "original")
     await transport.set(.failure(.invalidSnapshot))
     sync.refresh()

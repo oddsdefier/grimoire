@@ -11,6 +11,7 @@ package struct SkillPicker {
         package let title: String
         package let markdown: String
         package var local: LocalSkill?
+        package var isPinned = false
     }
 
     package var query = "" {
@@ -25,9 +26,11 @@ package struct SkillPicker {
 
     package init() {}
 
-    /// Skills whose name matches come first, then skills whose description matches.
-    package func results(in library: Library) -> [Entry] {
-        let entries: [Entry]
+    /// Each word must be in the name or the description, in any order.
+    /// Names that start with the search come first, then other name matches, then description matches.
+    /// Pinned skills lead each group.
+    package func results(in library: Library, pins: Set<String> = []) -> [Entry] {
+        var entries: [Entry]
         switch library {
         case .remote(let skills):
             entries = skills.map { Entry(id: $0.id, title: $0.id, markdown: $0.markdown) }
@@ -35,18 +38,33 @@ package struct SkillPicker {
             entries = skills.filter { stage == nil || $0.stage == stage }
                 .map { Entry(id: $0.id.uuidString, title: $0.name, markdown: $0.markdown, local: $0) }
         }
-        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !needle.isEmpty else { return entries }
+        let words = query.split(whereSeparator: \.isWhitespace)
+        if !pins.isEmpty {
+            for index in entries.indices { entries[index].isPinned = pins.contains(entries[index].id) }
+            entries = entries.filter(\.isPinned) + entries.filter { !$0.isPinned }
+        }
+        guard !words.isEmpty else { return entries }
+        let start = Self.spaced(words.joined(separator: " "))
+        var leading: [Entry] = []
         var named: [Entry] = []
         var described: [Entry] = []
         for entry in entries {
-            if entry.title.localizedCaseInsensitiveContains(needle) {
+            let missing = words.filter { !entry.title.localizedCaseInsensitiveContains($0) }
+            if Self.spaced(entry.title).range(of: start, options: [.anchored, .caseInsensitive], locale: .current) != nil {
+                leading.append(entry)
+            } else if missing.isEmpty {
                 named.append(entry)
-            } else if descriptions.description(of: entry)?.localizedCaseInsensitiveContains(needle) == true {
+            } else if let description = descriptions.description(of: entry),
+                      missing.allSatisfy({ description.localizedCaseInsensitiveContains($0) }) {
                 described.append(entry)
             }
         }
-        return named + described
+        return leading + named + described
+    }
+
+    /// A search for "ui polish" must also find the start of "ui-polish".
+    private static func spaced(_ text: String) -> String {
+        text.replacingOccurrences(of: "-", with: " ")
     }
 
     package func preview(in results: [Entry]) -> Entry? {
@@ -58,15 +76,17 @@ package struct SkillPicker {
         selectedID = results.first?.id
     }
 
+    package mutating func selectLast(in results: [Entry]) {
+        selectedID = results.last?.id
+    }
+
     package enum Direction { case up, down }
 
+    /// Moves from the previewed skill, which is the first one when nothing is selected.
     package mutating func move(_ direction: Direction, in results: [Entry]) {
-        guard let index = results.firstIndex(where: { $0.id == selectedID }) else {
-            selectFirst(in: results)
-            return
-        }
-        let next = index + (direction == .down ? 1 : -1)
-        if results.indices.contains(next) { selectedID = results[next].id }
+        guard !results.isEmpty else { return selectedID = nil }
+        let index = results.firstIndex { $0.id == selectedID } ?? 0
+        selectedID = results[min(max(index + (direction == .down ? 1 : -1), 0), results.count - 1)].id
     }
 }
 

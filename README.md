@@ -26,20 +26,26 @@ To build only the app, run `bash scripts/build-mac.sh`.
 
 Click the book in the menu bar or press **⌥⌘G**. Grimoire opens with search in focus.
 
-1. Type part of a spell name or description. Name matches come first. Press **⌘K** to return to search and replace the query.
-2. Press **↓** to select the first match. Use **↑** and **↓** to move through the list.
-3. Press **→** to read the spell. Scroll with **↑**, **↓**, **Page Up**, or **Page Down**. Press **←** to return to the list. You can also click either pane to move keyboard focus.
-4. Press **⌘C** or **Return** to copy the full `SKILL.md`, including metadata and Markdown formatting. You can also click **Copy**.
+1. Type part of a spell name or description. Use words in any order. Names that start with your text come first, then other name matches. Press **⌘K** to return to search and replace the query.
+2. The first match is ready to copy. Press **↓** to go to the next one. Use **↑** and **↓** to move through the list. **Home** and **End** go to the first and last spell. Press **↑** on the first spell to return to search, or type to add to the search.
+3. Press **→** to read the spell. Scroll with **↑**, **↓**, **Space**, **Page Up**, **Page Down**, **Home**, or **End**. Press **←** to return to the list. You can also click either pane to move keyboard focus.
+4. Press **Return** to copy the full `SKILL.md` and close the panel. The menu bar icon shows a check, and the app you came from gets the keyboard back. Press **⌘C** to copy and keep the panel open. A copy includes metadata and Markdown formatting. You can also click the copy icon. If text is selected, **⌘C** copies only that text.
 
-Click the book beside Settings or press **⇧⌘R** to enter reading mode. The preview grows taller and keeps its width. Use the same button or shortcut to return to the compact view.
+Press **Escape** to close the panel. **⌘W** and **⌥⌘G** also close it. After a copy, the next opening clears the search.
 
-The line under the spell title shows the author, if `SKILL.md` names one, and the status. **Manual only** means the agent never starts the spell by itself, so you must call it by name. The description appears above the spell text, cut to two lines.
+To keep a favorite at the top, right-click it in the list and choose **Pin**. Choose **Unpin** to put it back. Each library keeps its own pins. In a search, pinned spells lead each group of matches.
+
+Click the book in the header or press **⇧⌘R** to enter reading mode. The preview grows taller and keeps its width. Use the same button or shortcut to return to the compact view.
+
+The line under the spell title shows the author, if `SKILL.md` names one. Local spells also show **Draft** or **Ready**. **Manual only** means the agent never starts the spell by itself, so you must call it by name. The description appears above the spell text, cut to two lines. Click it to read the rest. Click a web link in the spell to open it in your browser.
 
 To name an author, add `author: Name` to the metadata, or put it under `metadata:`.
 
 If a spell has metadata, click the info button in its header or press **⌘I**. Press **Escape** to close the popover and return to your reading position.
 
-In Settings, you can change the global shortcut, configure sources, hide the Dock icon, or enable launch at login. Press **⌘,** to open Settings. For launch at login, keep the app in Applications.
+To change **⌥⌘G**, click it in Settings and press the new keys. Press **Delete** to turn it off, or **Escape** to cancel. Settings warns you if the shortcut replaces a key in other apps.
+
+In Settings, you can also configure sources, hide the Dock icon, or enable launch at login. To open Settings, press **⌘,** or choose **Settings…** in the library menu. For launch at login, keep the app in Applications.
 
 ### Build in the cloud
 
@@ -49,9 +55,9 @@ To verify a real tailnet connection in the same cloud run, configure [Tailscale 
 
 ### Local spells
 
-Choose **Local → New spell**. Enter a display name and write the Markdown. Save the spell as **Draft** or **Ready**. An outlined scroll marks a draft. A filled scroll marks a ready spell. Changing the stage does not validate or publish the spell. Both stages work without Tailscale. Local records live under `~/Library/Application Support/Grimoire/LocalSkills`, outside `~/.agents/skills`.
+Choose **Local**, then click **+**. Enter a display name and write the Markdown. Save the spell as **Draft** or **Ready**. The list shows a **Draft** label on drafts. Changing the stage does not validate or publish the spell. Both stages work without Tailscale. Local records live under `~/Library/Application Support/Grimoire/LocalSkills`, outside `~/.agents/skills`.
 
-Use **Copy** or **Export…** to take a local spell out of Grimoire. To publish a spell, place the exported `SKILL.md` under a skill directory on the authoritative machine. If the Mac’s agent folder is a Syncthing [Receive Only](https://docs.syncthing.net/users/foldertypes.html#receive-only-folder) mirror, exporting there will not send the new file upstream and Syncthing can revert the local change. By default the export panel starts in Downloads.
+Use the copy icon or **Export…** to take a local spell out of Grimoire. To publish a spell, place the exported `SKILL.md` under a skill directory on the authoritative machine. If the Mac’s agent folder is a Syncthing [Receive Only](https://docs.syncthing.net/users/foldertypes.html#receive-only-folder) mirror, exporting there will not send the new file upstream and Syncthing can revert the local change. By default the export panel starts in Downloads.
 
 ## Set up a tailnet source
 
@@ -97,13 +103,13 @@ tailscale serve status
 
 Check your existing Serve configuration first; use a dedicated source hostname if its HTTPS root is already occupied. **Do not use Funnel.** Enable tailnet HTTPS if prompted, and restrict which users/devices can connect to the source’s HTTPS port using your tailnet policy. Grimoire relies on that policy and does not ask for an API key. Use a dedicated source account and expose only libraries you intend to share. The helper binds to IPv4 loopback and does not provide write endpoints.
 
-In **Settings → Tailnet sources**, enter the full `.ts.net` hostname from Serve output, **Test connection**, then **Save & use**. The test reports the source folder and spell count. Choose an active source in the library picker. Source names, selection, and the shortcut are saved to `~/Library/Application Support/Grimoire/Settings.json`. The helper scans for changes approximately every two seconds; Grimoire listens for an update and reconciles after sleep or reconnect. Source previews and last successful sync remain available offline after the first successful connection. Clear the offline snapshot in Settings to remove it; an active, reachable source will sync again. Switching to Local pauses remote sync.
+In **Settings → Tailnet sources**, click **Add source…**. Enter the full `.ts.net` hostname from Serve output, **Test**, then **Save & use**. The test reports the source folder and spell count. Choose an active source in the library picker. Source names, selection, and the shortcut are saved to `~/Library/Application Support/Grimoire/Settings.json`. The helper scans for changes approximately every two seconds; Grimoire listens for an update and reconciles after sleep or reconnect. Source previews and last successful sync remain available offline after the first successful connection. Use **Clear offline copy** in Settings to remove it; an active, reachable source will sync again. Switching to Local pauses remote sync.
 
 ### Troubleshooting
 
 - **Access denied:** Check that both devices are on the intended tailnet and allowed to reach the source’s HTTPS port.
 - **Folder unavailable:** Check the helper logs for missing folders, permissions, invalid Markdown encoding, or symlinks outside the approved roots. A failed scan never replaces the last good library with an empty one.
-- **Unreachable:** Verify the helper is running and `tailscale serve status` points to `127.0.0.1:8734`. Reopen the picker and use **Refresh now**.
+- **Unreachable:** Verify the helper is running and `tailscale serve status` points to `127.0.0.1:8734`. Open the library menu and choose **Refresh**.
 - A snapshot is limited to 2,000 skills, 512 KiB per skill, and 16 MiB of encoded data. Only `SKILL.md` files are previewed/exported; sibling assets and scripts are not fetched or executed.
 
 ## Tests

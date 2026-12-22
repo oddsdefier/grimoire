@@ -1,19 +1,16 @@
 import Foundation
 import Observation
 
-public enum Shortcut: String, Codable, CaseIterable, Identifiable, Sendable {
-    case g = "⌥⌘G", k = "⌥⌘K", j = "⌥⌘J", off = "Off"
-    public var id: Self { self }
-}
-
 @MainActor @Observable
 public final class Preferences {
     private struct Values: Codable {
         var sources: [Source] = []
         var activeID = ""
-        var shortcut: Shortcut = .g
+        var shortcut = Shortcut.standard
         /// Optional, so settings from older versions still load.
         var showsInDock: Bool?
+        /// Pinned spell IDs for each library. The Local library has an empty ID.
+        var pins: [String: Set<String>]?
     }
 
     private let file: URL
@@ -24,6 +21,8 @@ public final class Preferences {
     public var activeSource: Source? { values.sources.first { $0.id == values.activeID } }
     public var shortcut: Shortcut { values.shortcut }
     public var showsInDock: Bool { values.showsInDock ?? true }
+    /// The pinned spells of the active library.
+    public var pins: Set<String> { values.pins?[values.activeID] ?? [] }
 
     public init(file: URL) {
         self.file = file
@@ -38,7 +37,7 @@ public final class Preferences {
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             return
         } catch {
-            warning = "Couldn’t read settings. The original file was kept: \(file.path)"
+            warning = "Settings.json is damaged. Repair or delete it, then reopen Grimoire."
         }
     }
 
@@ -66,6 +65,7 @@ public final class Preferences {
     public func remove(_ id: String) throws {
         var next = values
         next.sources.removeAll { $0.id == id }
+        next.pins?[id] = nil
         if next.activeID == id { next.activeID = "" }
         try commit(next)
     }
@@ -79,6 +79,16 @@ public final class Preferences {
     public func setShowsInDock(_ shows: Bool) throws {
         var next = values
         next.showsInDock = shows
+        try commit(next)
+    }
+
+    /// Pins or unpins a spell of the active library.
+    public func setPinned(_ pinned: Bool, _ id: String) throws {
+        var pins = pins
+        if pinned { pins.insert(id) } else { pins.remove(id) }
+        var next = values
+        next.pins = next.pins ?? [:]
+        next.pins?[next.activeID] = pins.isEmpty ? nil : pins
         try commit(next)
     }
 

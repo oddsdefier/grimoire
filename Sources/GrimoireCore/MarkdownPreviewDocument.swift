@@ -50,7 +50,7 @@ package struct MarkdownPreviewDocument: Sendable {
                     let emptyRow = Array(repeating: AttributedString(), count: columns.count)
                     table?.rows.append(contentsOf: repeatElement(emptyRow, count: row - rowCount + 1))
                 }
-                table?.rows[row][column] = AttributedString(parsed[range])
+                table?.rows[row][column] = Self.linkingBareURLs(in: AttributedString(parsed[range]))
                 continue
             }
             Self.appendTable(table, to: &result)
@@ -75,10 +75,29 @@ package struct MarkdownPreviewDocument: Sendable {
                 default: break
                 }
             }
+            if case .code = block.kind {} else { block.text = Self.linkingBareURLs(in: block.text) }
             result.append(block)
         }
         Self.appendTable(table, to: &result)
         blocks = result
+    }
+
+    /// Links web addresses that have no Markdown link syntax. Inline code stays plain.
+    private static func linkingBareURLs(in text: AttributedString) -> AttributedString {
+        let plain = String(text.characters)
+        guard plain.contains("://"),
+              let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return text }
+        var result = text
+        for match in detector.matches(in: plain, range: NSRange(plain.startIndex..., in: plain)) {
+            // The detector also finds names such as `SKILL.md`, so require a written scheme.
+            guard let url = match.url, let source = Range(match.range, in: plain),
+                  plain[source].range(of: "^https?://", options: [.regularExpression, .caseInsensitive]) != nil,
+                  let range = Range(match.range, in: text),
+                  text[range].runs.allSatisfy({ $0.link == nil && $0.inlinePresentationIntent?.contains(.code) != true })
+            else { continue }
+            result[range].link = url
+        }
+        return result
     }
 
     private static func appendTable(_ table: (id: Int, rows: [[AttributedString]])?, to blocks: inout [Block]) {
