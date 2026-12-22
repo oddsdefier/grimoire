@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>app.grimoire.skills</string>
+    <key>CFBundleName</key>
+    <string>Grimoire</string>
+    <key>CFBundleDisplayName</key>
+    <string>Grimoire</string>
+    <key>CFBundleIconFile</key>
+    <string>Grimoire.icns</string>
+    <key>CFBundleExecutable</key>
+    <string>Grimoire</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.2.0</string>
+    <key>CFBundleVersion</key>
+    <string>2</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.developer-tools</string>
+    <key>NSHumanReadableCopyright</key>
+    <string>Copyright © 2026 Jeffry James Paner. MIT License.</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Grimoire connects to spell sources you choose on your Tailscale network.</string>
+</dict>
+</plist>

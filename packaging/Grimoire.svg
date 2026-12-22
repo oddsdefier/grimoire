@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="cover" x2=".55" y2="1">
+      <stop stop-color="#9481ff"/>
+      <stop offset=".46" stop-color="#6142bd"/>
+      <stop offset="1" stop-color="#2c1765"/>
+    </linearGradient>
+    <linearGradient id="spine">
+      <stop stop-color="#291556"/>
+      <stop offset=".3" stop-color="#7452ca"/>
+      <stop offset=".6" stop-color="#5335a0"/>
+      <stop offset="1" stop-color="#301d69"/>
+    </linearGradient>
+    <linearGradient id="gold" x2=".3" y2="1">
+      <stop stop-color="#fffad4"/>
+      <stop offset=".56" stop-color="#ffda80"/>
+      <stop offset="1" stop-color="#ed9935"/>
+    </linearGradient>
+    <linearGradient id="pages" x2="0" y2="1">
+      <stop stop-color="#bf8651"/>
+      <stop offset=".36" stop-color="#ffe5b3"/>
+      <stop offset="1" stop-color="#fff4d6"/>
+    </linearGradient>
+    <path id="star" d="M0 -206 Q24 -24 188 0 Q24 24 0 206 Q-24 24 -188 0 Q-24 -24 0 -206Z"/>
+    <linearGradient id="tile" x2="0" y2="1">
+      <stop offset="0" stop-color="#fdf8ec"/>
+      <stop offset="1" stop-color="#e3d3f7"/>
+    </linearGradient>
+    <radialGradient id="glow" cx=".5" cy=".42" r=".55">
+      <stop stop-color="#ffffff" stop-opacity=".75"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#tile)"/>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#glow)"/>
+  <g transform="translate(512 512) scale(.7) translate(-512 -528)">
+    <path fill="#160e34" d="M136 320H888V862Q888 916 834 916H258Q136 916 136 794Z"/>
+    <path fill="url(#pages)" d="M262 710H862Q834 792 862 862H262A76 76 0 0 1 262 710Z"/>
+    <path fill="none" stroke="#b1784a" opacity=".45" stroke-width="6" d="M225 802H845M245 834H854"/>
+    <path fill="#ac2d54" d="M630 738H744V962L687 920 630 962Z"/>
+    <path fill="#f65b6a" d="M630 738H734V948L687 910 630 951Z"/>
+    <path fill="#29144d" d="M136 228Q136 100 264 100H808Q888 100 888 180V680Q888 744 824 744H256Q136 744 136 804Z"/>
+    <path fill="url(#cover)" d="M136 224Q136 96 264 96H808Q888 96 888 176V646Q888 710 824 710H256Q136 710 136 804Z"/>
+    <path fill="url(#spine)" d="M136 224Q136 96 264 96H284V710H256Q136 710 136 804Z"/>
+    <path fill="none" stroke="#fff" stroke-opacity=".3" stroke-width="8" d="M144 230Q144 104 266 104H806Q880 104 880 178V644"/>
+    <path fill="none" stroke="url(#gold)" stroke-width="14" d="M274 102V706M146 244H266M146 588H266"/>
+    <rect x="340" y="158" width="484" height="490" rx="56" fill="none" stroke="url(#gold)" stroke-opacity=".75" stroke-width="9"/>
+    <g transform="translate(582 403)">
+      <use href="#star" y="12" fill="#2a135c"/>
+      <use href="#star" fill="url(#gold)"/>
+      <path fill="#fff1b4" d="M0 -206Q24 -24 188 0H0V206Q-24 24 -188 0H0Z"/>
+      <path fill="url(#gold)" d="M-150 -165l28 38-28 38-28-38ZM150 89l28 38-28 38-28-38Z"/>
+    </g>
+  </g>
+</svg>

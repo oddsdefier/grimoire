@@ -1,0 +1,11 @@
+[Unit]
+Description=Grimoire read-only skill source
+After=network.target
+
+[Service]
+ExecStart=%h/.local/bin/grimoire-source -config %h/.config/grimoire/source.json
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=default.target

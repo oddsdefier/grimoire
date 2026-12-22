@@ -1,0 +1,42 @@
+name: Build Grimoire for macOS
+
+on:
+  workflow_dispatch:
+    inputs:
+      tailnet_host:
+        description: "Optional .ts.net source for read-only live connection validation"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  macos-build:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test Swift package
+        run: swift test
+      - name: Join Tailscale for the live test
+        if: ${{ inputs.tailnet_host != '' }}
+        uses: tailscale/github-action@v4
+        with:
+          oauth-client-id: ${{ vars.TS_OAUTH_CLIENT_ID }}
+          audience: ${{ vars.TS_OIDC_AUDIENCE }}
+          tags: tag:grimoire-ci
+          ping: ${{ inputs.tailnet_host }}
+      - name: Check the live tailnet source
+        if: ${{ inputs.tailnet_host != '' }}
+        env:
+          GRIMOIRE_TAILNET_HOST: ${{ inputs.tailnet_host }}
+        run: swift test --filter realTailnetSource
+      - name: Build and package the app
+        run: bash scripts/package-mac.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Grimoire-macOS
+          path: dist/Grimoire-*.dmg
+          if-no-files-found: error
