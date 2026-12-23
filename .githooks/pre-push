@@ -1,3 +1,27 @@
 #!/bin/sh
-# Pull requests do not run the tests, so run them here.
-exec swift test --quiet
+# Pull requests do not run the tests, so test the pushed commits here.
+set -eu
+cd "$(git rev-parse --show-toplevel)"
+snapshot=
+trap '[ -z "$snapshot" ] || rm -rf "$snapshot"' EXIT
+trap 'exit 1' HUP INT TERM
+
+tested=
+while read -r _ sha _ _; do
+    case $sha in *[!0]*) ;; *) continue ;; esac # A deletion has no commit.
+    commit=$(git rev-parse "$sha^{commit}")
+    case " $tested " in *" $commit "*) continue ;; esac
+    tested="$tested $commit"
+
+    if [ "$commit" = "$(git rev-parse HEAD)" ] && [ -z "$(git status --porcelain)" ]; then
+        swift test --quiet </dev/null
+    else
+        # The files here differ from the commit, so test a copy. This builds from scratch.
+        snapshot=$(mktemp -d "${TMPDIR:-/tmp}/grimoire-push.XXXXXX")
+        git archive -o "$snapshot/source.tar" "$commit"
+        tar -xf "$snapshot/source.tar" -C "$snapshot"
+        swift test --quiet --package-path "$snapshot" </dev/null
+        rm -rf "$snapshot"
+        snapshot=
+    fi
+done

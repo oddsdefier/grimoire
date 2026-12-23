@@ -1,8 +1,10 @@
 name: PR
 
 # This checks text only. ci.yml runs the macOS tests and build after the merge.
+# pull_request_target takes this file and the scripts from main, so a pull request
+# cannot change its own check. Never check out or run the pull request's files here.
 on:
-  pull_request:
+  pull_request_target:
     branches: [main]
     types: [opened, edited, reopened, synchronize]
 
@@ -20,9 +22,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Fetch the pull request commits without checking them out
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: git fetch --no-tags origin "$HEAD_SHA"
       - name: Check title, body, and commits
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
