@@ -3,27 +3,72 @@ import AppKit
 import Combine
 import GrimoireCore
 import SwiftUI
-import UniformTypeIdentifiers
 
+/// Spells are finished skills. Ideas are notes for new ones. The two never share a list.
+private enum LibraryMode { case spells, ideas }
+
+/// For an idea, the preview is its editor.
 private enum LibraryFocus { case search, results, preview }
+
+private struct Notice: Equatable {
+    private let id = UUID()
+    let text: String
+    var offersUndo = false
+
+    init(_ text: String, offersUndo: Bool = false) {
+        self.text = text
+        self.offersUndo = offersUndo
+    }
+}
+
+/// Runs the clock of a notice. The clock stops while the pointer is over the notice.
+private struct NoticeClock: Equatable {
+    let notice: Notice?
+    let held: Bool
+}
 
 @MainActor
 private final class PickerState: ObservableObject {
-    @Published var picker = SkillPicker() {
+    @Published var mode = LibraryMode.spells
+    /// Each mode keeps its own search and selection.
+    @Published private var pickers: [LibraryMode: SkillPicker] = [.spells: SkillPicker(), .ideas: SkillPicker()] {
         didSet {
             if notice != nil { notice = nil }
             if copied != nil { copied = nil }
+            finishedIdea = false
+        }
+    }
+    var picker: SkillPicker {
+        get { pickers[mode]! }
+        set {
+            // The search field writes the same text again when it loses focus. That must not clear the notice.
+            guard newValue.query != picker.query || newValue.selectedID != picker.selectedID else { return }
+            pickers[mode] = newValue
         }
     }
     @Published var settings = false
-    @Published var editor: LocalSkill?
-    @Published var notice: String?
+    @Published var notice: Notice? {
+        didSet {
+            noticeTime = .seconds(notice?.offersUndo == true ? 6 : 4)
+            if noticeHeld { noticeHeld = false }
+        }
+    }
+    @Published var noticeHeld = false
+    /// The time that the notice still has.
+    var noticeTime = Duration.zero
     @Published var copied: String?
     /// Each spell copy adds one, so a second copy of the same spell also shows the light.
     @Published var copies = 0
     /// The search that found the last copied spell. That search is done, so the next opening clears it.
     var finishedQuery: String?
-    @Published var showsMetadata = false
+    /// A copied idea is with an agent now, so the next opening shows spells. An edit or another selection clears this.
+    var finishedIdea = false
+    /// The caret starts at the end of a new idea.
+    var startsIdea = false
+    @Published var showsMetadata = false {
+        didSet { if oldValue, !showsMetadata { metadataClosedAt = ProcessInfo.processInfo.systemUptime } }
+    }
+    private(set) var metadataClosedAt: TimeInterval?
     @Published var readingHeight: CGFloat?
     /// The spell that stays in the preview while the arrow keys are busy.
     @Published private(set) var heldID: String?
@@ -107,6 +152,7 @@ private struct Stable<Key: Equatable & Sendable, Content: View>: View, Equatable
 }
 
 private struct HeaderKey: Equatable {
+    let mode: LibraryMode
     let query: String
     let focus: LibraryFocus?
     let readingHeight: CGFloat?
@@ -116,7 +162,8 @@ private struct HeaderKey: Equatable {
 }
 
 private struct FooterKey: Equatable {
-    let notice: String?
+    let mode: LibraryMode
+    let notice: Notice?
     let focus: LibraryFocus?
     let showsMetadata: Bool
     let count: Int
@@ -133,13 +180,11 @@ struct LibraryView: View {
     static let size = NSSize(width: 780, height: 530)
     @FocusState private var focus: LibraryFocus?
 
-    private var localMode: Bool { model.active.isEmpty }
-
     private var entries: [SkillPicker.Entry] {
-        let library: SkillPicker.Library = localMode
-            ? .local(model.local.skills)
-            : .remote(model.sync.library?.snapshot.skills ?? [])
-        return state.picker.results(in: library, pins: model.preferences.pins)
+        switch state.mode {
+        case .spells: state.picker.results(in: .spells(model.library.skills ?? []), pins: model.preferences.pins)
+        case .ideas: state.picker.results(in: .ideas(model.ideas.ideas))
+        }
     }
 
     var body: some View {
@@ -148,7 +193,7 @@ struct LibraryView: View {
         let shown = state.heldID.flatMap { id in results.first { $0.id == id } } ?? preview
 
         VStack(spacing: 0) {
-            Stable(key: HeaderKey(query: state.picker.query, focus: focus, readingHeight: state.readingHeight,
+            Stable(key: HeaderKey(mode: state.mode, query: state.picker.query, focus: focus, readingHeight: state.readingHeight,
                                   hasPreview: preview != nil, contrast: contrast, pixel: pixel)) {
                 header(hasPreview: preview != nil)
             }
@@ -165,7 +210,7 @@ struct LibraryView: View {
                     .background(Color(nsColor: .textBackgroundColor))
             }
             separator
-            Stable(key: FooterKey(notice: state.notice, focus: focus,
+            Stable(key: FooterKey(mode: state.mode, notice: state.notice, focus: focus,
                                   showsMetadata: state.showsMetadata, count: results.count)) {
                 footer(count: results.count)
             }
@@ -179,15 +224,23 @@ struct LibraryView: View {
             try? await Task.sleep(for: .seconds(2))
             if !Task.isCancelled { state.copied = nil }
         }
-        .task(id: state.notice) {
-            guard let notice = state.notice else { return }
-            AccessibilityNotification.Announcement(notice).post()
-            try? await Task.sleep(for: .seconds(4))
-            if !Task.isCancelled { state.notice = nil }
+        .onChange(of: state.notice) { _, notice in
+            if let notice { AccessibilityNotification.Announcement(notice.text).post() }
+        }
+        .task(id: NoticeClock(notice: state.notice, held: state.noticeHeld)) {
+            guard let notice = state.notice, !state.noticeHeld else { return }
+            let start = ContinuousClock.now
+            try? await Task.sleep(for: state.noticeTime)
+            guard state.notice == notice else { return }
+            if Task.isCancelled {
+                state.noticeTime -= ContinuousClock.now - start
+            } else {
+                state.notice = nil
+            }
         }
         .onAppear {
             focus = .search
-            state.prepare(results, around: preview?.id)
+            if state.mode == .spells { state.prepare(results, around: preview?.id) }
         }
         .onChange(of: state.showsMetadata) { _, presented in
             if presented {
@@ -198,40 +251,47 @@ struct LibraryView: View {
         }
         .onChange(of: preview?.id) { _, id in
             if state.showsMetadata { state.showsMetadata = false }
-            state.prepare(results, around: id)
+            if state.mode == .spells { state.prepare(results, around: id) }
+            model.ideas.discardBlanks(except: id)
         }
         .onChange(of: model.focusRequest) { _, _ in
             if state.readingHeight != nil { state.readingHeight = readingHeight }
             state.notice = nil
             state.copied = nil
             state.release()
-            if state.finishedQuery == state.picker.query { state.picker.query = "" }
-            state.finishedQuery = nil
+            if state.finishedIdea {
+                state.picker.query = ""
+                state.mode = .spells
+                state.finishedIdea = false
+            }
+            if state.mode == .spells {
+                if state.finishedQuery == state.picker.query { state.picker.query = "" }
+                state.finishedQuery = nil
+            }
             // The clock stops while the window is closed.
+            state.glide.clearHover()
             state.glide.jump(to: state.glide.row)
-            focusSearch()
+            // An open idea keeps its caret.
+            if state.mode == .spells || focus != .preview { focusSearch() }
         }
         .onChange(of: model.settingsRequest) { _, _ in
-            if state.editor == nil { state.settings = true }
+            state.settings = true
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
             if state.readingHeight != nil { state.readingHeight = readingHeight }
         }
-        .onChange(of: model.active) { _, _ in
-            state.picker = SkillPicker()
-            focus = .search
+        .onChange(of: focus) { _, focus in
+            guard state.mode == .ideas, focus == .preview else { return }
+            // An edit can change the search results. A selected idea always stays.
+            if let id = preview?.id, state.picker.selectedID != id { state.picker.selectedID = id }
+            guard state.startsIdea else { return }
+            state.startsIdea = false
+            if let editor = NSApp.keyWindow?.firstResponder as? NSTextView {
+                editor.selectedRange = NSRange(location: (editor.string as NSString).length, length: 0)
+            }
         }
         .tint(.brandFill)
         .sheet(isPresented: $state.settings) { SettingsView(model: model) }
-        .sheet(item: $state.editor) { item in
-            SkillEditor(original: item, store: model.local) { saved in
-                if saved != nil {
-                    state.picker.stage = nil
-                    state.picker.query = ""
-                }
-                state.picker.selectedID = saved?.id.uuidString
-            }
-        }
     }
 
     private var readingHeight: CGFloat {
@@ -243,6 +303,11 @@ struct LibraryView: View {
     /// The Copy button uses this. The reset is instant, so list navigation never animates.
     private var copyFeedback: Animation? {
         state.copied == nil ? nil : .easeOut(duration: 0.15)
+    }
+
+    /// Marks keyboard focus. It stays soft, because the caret or the selected row also shows focus.
+    private var focusColor: Color {
+        .primary.opacity(contrast == .increased ? 0.85 : 0.22)
     }
 
     private var separator: some View {
@@ -257,9 +322,9 @@ struct LibraryView: View {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
                     .font(.uiSearch)
-                    .foregroundStyle(focus == .search ? Color.brandMark : .quietText)
+                    .foregroundStyle(Color.quietText)
                     .accessibilityHidden(true)
-                TextField("Search spells", text: $state.picker.query)
+                TextField(state.mode == .spells ? "Search spells" : "Search ideas", text: $state.picker.query)
                     .font(.uiSearch)
                     .textFieldStyle(.plain)
                     .focused($focus, equals: .search)
@@ -311,23 +376,31 @@ struct LibraryView: View {
             .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
             .overlay {
                 RoundedRectangle(cornerRadius: 10)
-                    .strokeBorder(focus == .search ? Color.primary.opacity(contrast == .increased ? 0.85 : 0.5)
+                    .strokeBorder(focus == .search ? focusColor
                                   : Color(nsColor: .separatorColor),
                                   lineWidth: focus == .search || contrast == .increased ? 1 : pixel)
                     .allowsHitTesting(false)
             }
-            libraryMenu
+            modePicker
             let reading = state.readingHeight != nil
             let readingLabel = reading ? "Exit reading mode" : "Enter reading mode"
             HStack(spacing: 8) {
-                if localMode {
-                    Button("New spell", systemImage: "plus") { state.editor = LocalSkill() }
-                        .accessibilityLabel("New spell")
-                        .help("New spell")
-                }
-                Button(readingLabel, systemImage: reading ? "book.fill" : "book") {
+                Button("New idea", systemImage: "plus", action: newIdea)
+                    .keyboardShortcut("n")
+                    .accessibilityLabel("New idea")
+                    .help("New idea (⌘N)")
+                Button {
                     state.readingHeight = reading ? nil : readingHeight
                     if !reading, hasPreview { focus = .preview }
+                } label: {
+                    Label {
+                        Text(readingLabel)
+                    } icon: {
+                        // This symbol has no filled form, so color shows the mode.
+                        Image(systemName: "eyeglasses")
+                            .font(.system(size: 12))
+                            .foregroundStyle(reading ? AnyShapeStyle(Color.brandMark) : AnyShapeStyle(HierarchicalShapeStyle.primary))
+                    }
                 }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
                 .accessibilityLabel(readingLabel)
@@ -341,72 +414,115 @@ struct LibraryView: View {
         .padding(.vertical, 12)
     }
 
-    /// A menu picker ignores its width limit, so a long name would cover the search field. This label truncates.
-    private var libraryMenu: some View {
-        let source = model.sources.first { $0.id == model.active }
-        let name = source?.name ?? "Local"
-        return Menu {
-            Picker("Library", selection: Binding(get: { model.active }, set: model.select)) {
-                Label("Local", systemImage: "internaldrive").tag("")
-                ForEach(model.sources) { source in
-                    Label(source.name, systemImage: "network").tag(source.id)
-                }
-            }
-            .pickerStyle(.inline)
-            .labelsHidden()
-            Divider()
-            if source != nil {
-                let refreshing = model.sync.phase == .connecting
-                Button(refreshing ? "Refreshing…" : "Refresh") { model.sync.refresh() }
-                    .disabled(refreshing)
-            }
-            Button("Settings…") { state.settings = true }
-        } label: {
-            HStack(spacing: 6) {
-                Text(name).lineLimit(1).truncationMode(.middle)
-                Image(systemName: "chevron.up.chevron.down").imageScale(.small)
-            }
-            .font(.uiBody)
-            .frame(maxWidth: 136, minHeight: 40)
-            // A short name takes only its own width. Search gets the rest.
-            .fixedSize(horizontal: true, vertical: false)
-            .contentShape(.interaction, Rectangle())
+    private var modePicker: some View {
+        HStack(spacing: 2) {
+            modeTab("Spells", .spells, key: "1")
+            modeTab("Ideas", .ideas, key: "2")
         }
-        .menuStyle(.button)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("View")
+    }
+
+    private func modeTab(_ title: String, _ mode: LibraryMode, key: Character) -> some View {
+        let isSelected = state.mode == mode
+        return Button { show(mode) } label: {
+            Text(title)
+                .font(.uiButton)
+                .foregroundStyle(isSelected ? Color.primary : Color.quietText)
+                .padding(.horizontal, 10)
+                .frame(height: 28)
+                .background(.quaternary.opacity(isSelected ? 1 : 0), in: RoundedRectangle(cornerRadius: 7))
+                .contentShape(Rectangle())
+        }
         .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .accessibilityLabel("Library")
-        .accessibilityValue(name)
-        .help("Choose a library: \(name)")
+        .focusable(false)
+        .keyboardShortcut(KeyEquivalent(key))
+        .help(Text(verbatim: "\(title) (⌘\(key))"))
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    private func show(_ mode: LibraryMode) {
+        guard !state.settings else { return }
+        if state.mode != mode {
+            state.release()
+            state.copied = nil
+            state.notice = nil
+            state.mode = mode
+        }
+        focus = .search
+    }
+
+    /// Starts an idea. A search that finds nothing becomes its text.
+    private func newIdea() {
+        guard !state.settings else { return }
+        let query = state.picker.query
+        let text = entries.isEmpty ? query : ""
+        if !text.isEmpty { state.picker.query = "" }
+        state.release()
+        state.mode = .ideas
+        state.picker.query = ""
+        state.picker.selectedID = model.ideas.create(text)
+        state.startsIdea = true
+        // The editor must exist before it can take focus.
+        focus = nil
+        Task { focus = .preview }
+    }
+
+    private func trash(_ entry: SkillPicker.Entry) {
+        let results = entries
+        let index = results.firstIndex { $0.id == entry.id } ?? 0
+        let rest = results.filter { $0.id != entry.id }
+        let selected = state.picker.preview(in: results)?.id
+        state.release()
+        do {
+            try model.ideas.delete(entry.id)
+            if selected == entry.id {
+                state.picker.selectedID = rest.isEmpty ? nil : rest[min(index, rest.count - 1)].id
+            }
+            state.notice = Notice("Moved to Trash", offersUndo: true)
+        } catch {
+            state.notice = Notice("Couldn’t move the idea to the Trash.")
+        }
+        focus = entries.isEmpty ? .search : .results
+    }
+
+    private func undoTrash() {
+        state.release()
+        state.notice = nil
+        guard let id = model.ideas.restore() else { return }
+        state.picker.selectedID = id
+        focus = .results
     }
 
     private func sidebar(_ results: [SkillPicker.Entry], previewID: String?) -> some View {
         let previewRow = results.firstIndex { $0.id == previewID }
         return VStack(spacing: 0) {
-            if localMode {
-                Picker("Stage", selection: $state.picker.stage) {
-                    Text("All").tag(LocalSkill.Stage?.none)
-                    ForEach(LocalSkill.Stage.allCases) { Text($0.rawValue).tag(Optional($0)) }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .padding(.horizontal, Layout.inset)
-                .padding(.top, 12)
-                .padding(.bottom, 4)
-                .onChange(of: state.picker.stage) { _, _ in focus = .search }
-            }
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: ListGlide.rowGap) {
                         ForEach(Array(results.enumerated()), id: \.element.id) { row, entry in
                             SkillRow(entry: entry, row: row, previewed: row == previewRow,
-                                     listFocused: focus == .results, glide: state.glide) {
+                                     listFocused: focus == .results, glide: state.glide,
+                                     pin: state.mode == .spells ? { if !Click.isRepeat { togglePin(entry) } } : nil,
+                                     copy: { Click.isDouble ? copyAndClose() : copy() }) {
+                                // The first click can remove a blank idea and move the rows.
+                                let isSecond = Click.isDouble && state.picker.selectedID == entry.id
                                 state.picker.selectedID = entry.id
                                 focus = .results
+                                if isSecond { copyAndClose() }
                             }
                             .contextMenu {
-                                Button(entry.isPinned ? "Unpin" : "Pin",
-                                       systemImage: entry.isPinned ? "pin.slash" : "pin") { togglePin(entry) }
+                                Button(state.mode == .ideas ? "Copy prompt" : "Copy spell", systemImage: "doc.on.doc") {
+                                    state.picker.selectedID = entry.id
+                                    focus = .results
+                                    copy()
+                                }
+                                if state.mode == .ideas {
+                                    Button("Move to Trash", systemImage: "trash") { trash(entry) }
+                                } else {
+                                    Button(entry.isPinned ? "Unpin" : "Pin",
+                                           systemImage: entry.isPinned ? "pin.slash" : "pin") { togglePin(entry) }
+                                }
                             }
                         }
                     }
@@ -433,7 +549,7 @@ struct LibraryView: View {
                 .focusable(!results.isEmpty)
                 .focused($focus, equals: .results)
                 .focusEffectDisabled()
-                .accessibilityLabel("Spells")
+                .accessibilityLabel(state.mode == .spells ? "Spells" : "Ideas")
                 .onKeyPress(.upArrow, phases: [.down, .repeat]) { press in
                     if previewID == results.first?.id {
                         // A held key stops at the first row.
@@ -474,6 +590,23 @@ struct LibraryView: View {
                     copyAndClose()
                     return .handled
                 }
+                .background {
+                    // Outside the list, ⌘⌫ deletes text as usual.
+                    Button("Move to Trash") {
+                        if let entry = results.first(where: { $0.id == previewID }) { trash(entry) }
+                    }
+                    // The ⌫ key sends 7F. The `.delete` constant is 08 and does not match it.
+                    .keyboardShortcut("\u{7F}", modifiers: .command)
+                    .disabled(state.mode != .ideas || focus != .results)
+                    .opacity(0)
+                    .focusable(false)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                }
+                .onChange(of: state.mode) { _, _ in
+                    state.glide.clearHover()
+                    if let previewID { proxy.scrollTo(previewID) }
+                }
                 .onChange(of: state.picker.selectedID) { _, id in
                     if let id, let entry = results.first(where: { $0.id == id }) {
                         // The keys scroll the list themselves.
@@ -506,200 +639,236 @@ struct LibraryView: View {
 
     @ViewBuilder private func detail(_ preview: SkillPicker.Entry?) -> some View {
         if let entry = preview {
-            let document = state.document(for: entry)
-            // The title already shows the name.
-            let fields = document.header.fields.filter { $0.name != "name" || $0.value != entry.title }
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 8) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(entry.title)
-                            .font(.uiSpellTitle)
-                            .foregroundStyle(contrast == .increased ? AnyShapeStyle(.primary) : AnyShapeStyle(Color.spellTitle))
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .help(entry.title)
-                        SpellByline(author: document.header.author, manualOnly: document.header.isManualOnly,
-                                    stage: entry.local?.stage.rawValue)
-                    }
-                    Spacer(minLength: 12)
-                    if !fields.isEmpty {
-                        Button("Show metadata", systemImage: "info.circle") {
-                            state.release()
-                            state.showsMetadata.toggle()
-                        }
-                            .accessibilityLabel("Show metadata")
-                            .help("Show metadata (⌘I)")
-                            .keyboardShortcut("i")
-                            .popover(isPresented: $state.showsMetadata, arrowEdge: .bottom) {
-                                SpellMetadata(fields: fields)
-                            }
-                    }
-                    if let local = entry.local {
-                        Button("Edit spell", systemImage: "pencil") { state.editor = local }
-                            .accessibilityLabel("Edit spell")
-                            .help("Edit spell")
-                        Button("Export spell…", systemImage: "square.and.arrow.up") { export(local) }
-                            .accessibilityLabel("Export spell")
-                            .help("Export spell")
-                    }
-                    let copied = state.copied != nil
-                    Button(action: copySelectionOrSpell) {
-                        Label {
-                            Text("Copy spell")
-                        } icon: {
-                            Image(systemName: copied ? "checkmark" : "doc.on.doc.fill")
-                                .foregroundStyle(copied ? Color.brandMark : .primary)
-                                .contentTransition(reduceMotion ? .opacity : .symbolEffect(.replace))
-                        }
-                    }
-                    .animation(copyFeedback, value: copied)
-                    .accessibilityLabel(copied ? "Copied" : "Copy spell")
-                    .keyboardShortcut("c")
-                    .help("Copy spell (⌘C)")
+            Group {
+                switch state.mode {
+                case .spells: spellDetail(entry)
+                case .ideas: ideaDetail(entry)
                 }
-                .buttonStyle(ActionButtonStyle(.icon))
-                .padding(.leading, Layout.readingInset)
-                // The icon, not its hover area, lines up with the text.
-                .padding(.trailing, Layout.readingInset - 8)
-                .frame(height: Layout.barHeight)
-                separator
-                    .overlay(alignment: .top) {
-                        // The preview has no focus ring, so this line shows keyboard focus.
-                        if focus == .preview {
-                            Rectangle()
-                                .fill(Color.primary.opacity(contrast == .increased ? 0.85 : 0.5))
-                                .frame(height: 1)
-                                .allowsHitTesting(false)
-                                .accessibilityHidden(true)
-                        }
-                    }
-                    .zIndex(1)
-                MarkdownPreview(document: document)
-                    // Links take the tint. The fill indigo is too dark for text.
-                    .tint(.brandText)
-                    .id(entry.id)
-                    .focused($focus, equals: .preview)
-                    .focusEffectDisabled()
-                    .accessibilityLabel("Spell preview")
-                    .contentShape(Rectangle())
-                    .simultaneousGesture(TapGesture().onEnded {
-                        // A focus change would clear text that is selected in the preview.
-                        let selection = selectedTextView
-                        if selection == nil || selection is NSTextView {
-                            state.release()
-                            focus = .preview
-                        }
-                    })
-                    .onKeyPress(.leftArrow) {
-                        if state.picker.selectedID != entry.id { state.picker.selectedID = entry.id }
-                        focus = .results
-                        return .handled
-                    }
-                    .onKeyPress(.return) {
-                        copyAndClose()
-                        return .handled
-                    }
             }
             .overlay {
                 CopySheen(trigger: state.copies, active: state.copied != nil,
                           light: scheme == .dark ? .white : .brandMark, strength: scheme == .dark ? 0.13 : 0.16)
             }
-        } else if localMode && model.local.skills.isEmpty {
-            ContentUnavailableView {
-                Label {
-                    Text("No spells yet").font(.uiHeading).fontWeight(.regular).bold(false)
-                } icon: {
-                    SpellMark().frame(width: 44, height: 44)
+        } else {
+            emptyDetail
+        }
+    }
+
+    private func spellDetail(_ entry: SkillPicker.Entry) -> some View {
+        let document = state.document(for: entry)
+        // The title already shows the name.
+        let fields = document.header.fields.filter { $0.name != "name" || $0.value != entry.title }
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 1) {
+                    detailTitle(entry)
+                    SpellByline(author: document.header.author, manualOnly: document.header.isManualOnly)
                 }
-            } description: {
-                Text("Create one, or add a source in Settings.")
-            } actions: {
-                Button("New spell", systemImage: "plus") { state.editor = LocalSkill() }
+                Spacer(minLength: 12)
+                if !fields.isEmpty {
+                    Button("Show metadata", systemImage: "info.circle") {
+                        if state.showsMetadata {
+                            state.showsMetadata = false
+                        } else if !Click.closed(at: state.metadataClosedAt) {
+                            state.release()
+                            state.showsMetadata = true
+                        }
+                    }
+                        .accessibilityLabel("Show metadata")
+                        .help("Show metadata (⌘I)")
+                        .keyboardShortcut("i")
+                        .popover(isPresented: $state.showsMetadata, arrowEdge: .bottom) {
+                            SpellMetadata(fields: fields)
+                        }
+                }
+                copyButton("Copy spell")
+            }
+            .buttonStyle(ActionButtonStyle(.quietIcon))
+            .padding(.leading, Layout.readingInset)
+            // The icon, not its hover area, lines up with the text.
+            .padding(.trailing, Layout.readingInset - 8)
+            .frame(height: Layout.barHeight)
+            focusLine
+            MarkdownPreview(document: document)
+                // Links take the tint. The fill indigo is too dark for text.
+                .tint(.brandText)
+                .id(entry.id)
+                .focused($focus, equals: .preview)
+                .focusEffectDisabled()
+                .accessibilityLabel("Spell preview")
+                .contentShape(Rectangle())
+                .simultaneousGesture(TapGesture().onEnded {
+                    // A focus change would clear text that is selected in the preview.
+                    let selection = selectedTextView
+                    if selection == nil || (selection as? NSTextView)?.isEditable == true {
+                        state.release()
+                        focus = .preview
+                    }
+                })
+                .onKeyPress(.leftArrow) {
+                    if state.picker.selectedID != entry.id { state.picker.selectedID = entry.id }
+                    focus = .results
+                    return .handled
+                }
+                .onKeyPress(.return) {
+                    copyAndClose()
+                    return .handled
+                }
+        }
+    }
+
+    private func ideaDetail(_ entry: SkillPicker.Entry) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                detailTitle(entry)
+                Spacer(minLength: 12)
+                // A double-click must not remove the next idea too.
+                Button("Move to Trash", systemImage: "trash") { if !Click.isRepeat { trash(entry) } }
+                    .accessibilityLabel("Move to Trash")
+                    .help("Move to Trash (⌘⌫ in the list)")
+                copyButton("Copy prompt")
+            }
+            .buttonStyle(ActionButtonStyle(.quietIcon))
+            .padding(.leading, Layout.readingInset)
+            // The icon, not its hover area, lines up with the text.
+            .padding(.trailing, Layout.readingInset - 8)
+            .frame(height: Layout.barHeight)
+            focusLine
+            TextEditor(text: Binding(
+                get: { model.ideas.ideas.first { $0.id == entry.id }?.text ?? "" },
+                set: {
+                    model.ideas.update(entry.id, text: $0)
+                    state.notice = nil
+                    state.copied = nil
+                    state.finishedIdea = false
+                }
+            ))
+            .font(.reading)
+            .lineSpacing(3)
+            .thinScrollbars { scrollView in
+                // `TextEditor` ignores content margins. The text view adds 5 pt of its own on each side.
+                (scrollView.documentView as? NSTextView)?.textContainerInset =
+                    NSSize(width: Layout.readingInset - 5, height: 16)
+            }
+            .overlay(alignment: .topLeading) {
+                if entry.markdown.isEmpty {
+                    Text("What should the skill do?")
+                        .font(.reading)
+                        .foregroundStyle(Color.quietText)
+                        .padding(.horizontal, Layout.readingInset)
+                        .padding(.vertical, 16)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .id(entry.id)
+            .focused($focus, equals: .preview)
+            .accessibilityLabel("Idea")
+            .background {
+                // Return adds a line here, so the editor needs its own copy command.
+                Button("Copy and close", action: copyAndClose)
+                    .keyboardShortcut(.return)
+                    .opacity(0)
+                    .focusable(false)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+
+    private func detailTitle(_ entry: SkillPicker.Entry) -> some View {
+        Text(entry.title)
+            .font(.uiSpellTitle)
+            .foregroundStyle(contrast == .increased ? AnyShapeStyle(.primary) : AnyShapeStyle(Color.spellTitle))
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .help(entry.title)
+
+    }
+
+    private func copyButton(_ label: String) -> some View {
+        let copied = state.copied != nil
+        return Button(action: copySelectionOrEntry) {
+            Label {
+                Text(label)
+            } icon: {
+                CopyMark(copied: copied)
+            }
+        }
+        .animation(copyFeedback, value: copied)
+        .accessibilityLabel(copied ? "Copied" : label)
+        .keyboardShortcut("c")
+        .help("\(label) (⌘C)")
+
+    }
+
+    private var focusLine: some View {
+        separator
+            .overlay(alignment: .top) {
+                // The preview has no focus ring, so this line shows keyboard focus.
+                if focus == .preview {
+                    Rectangle()
+                        .fill(focusColor)
+                        .frame(height: 1)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .zIndex(1)
+
+    }
+
+    @ViewBuilder private var emptyDetail: some View {
+        if !state.picker.query.isEmpty {
+            EmptyDetail(title: "No results for “\(state.picker.query)”", symbol: "magnifyingglass") {
+                Button("New idea", action: newIdea)
+                    .buttonStyle(ActionButtonStyle(.primary))
+                Button(state.mode == .spells ? "Show all spells" : "Show all ideas") {
+                    state.picker.query = ""
+                    focus = .search
+                }
+            }
+        } else if state.mode == .ideas {
+            EmptyDetail(title: "No ideas yet", symbol: "lightbulb", text: "Write one. Your agent makes the skill.") {
+                Button("New idea", action: newIdea)
                     .buttonStyle(ActionButtonStyle(.primary))
             }
-        } else if !localMode && model.sync.library == nil && model.sync.phase != .failed {
+        } else if model.library.skills != nil {
+            EmptyDetail(title: "No spells here", symbol: "folder", text: "Add a skill to ~/.agents/skills.") {
+                Button("Show folder") {
+                    if !NSWorkspace.shared.open(model.library.directory) {
+                        state.notice = Notice("Couldn’t open the folder.")
+                    }
+                }
+            }
+        } else if let warning = model.library.warning {
+            EmptyDetail(title: "Library not loaded", symbol: "folder", text: warning) {
+                Button("Retry") { model.library.refresh() }
+            }
+        } else {
             VStack(spacing: 12) {
                 ProgressView().controlSize(.small)
                 Text("Loading…").font(.uiBody).foregroundStyle(Color.quietText)
             }
             .accessibilityElement(children: .combine)
-        } else if !localMode && model.sync.library == nil {
-            ContentUnavailableView {
-                Label {
-                    Text("Library not loaded").font(.uiHeading).fontWeight(.regular).bold(false)
-                } icon: {
-                    Image(systemName: "network")
-                }
-            } description: {
-                Text(model.sync.status)
-            } actions: {
-                Button("Retry") { model.sync.refresh() }
-                    .buttonStyle(ActionButtonStyle())
-            }
-        } else if !localMode && model.sync.library?.snapshot.skills.isEmpty == true {
-            ContentUnavailableView {
-                Label {
-                    Text("No spells here").font(.uiHeading).fontWeight(.regular).bold(false)
-                } icon: {
-                    Image(systemName: "folder")
-                }
-            } description: {
-                Text("Add a SKILL.md file to the source folder.")
-            }
-        } else {
-            ContentUnavailableView {
-                Label {
-                    Text(emptyTitle).font(.uiHeading).fontWeight(.regular).bold(false)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                } icon: {
-                    Image(systemName: "magnifyingglass")
-                }
-            } actions: {
-                Button("Show all spells") {
-                    state.picker.query = ""
-                    state.picker.stage = nil
-                    focus = .search
-                }
-                .buttonStyle(ActionButtonStyle())
-            }
         }
     }
 
-    private var emptyTitle: String {
-        guard state.picker.query.isEmpty else { return "No results for “\(state.picker.query)”" }
-        return state.picker.stage == .draft ? "No drafts" : "No ready spells"
-    }
-
-    /// One line: a notice, a problem, or the spell count and its state.
+    /// One line: a notice, a problem, or the count.
     private func footerLine(count: Int, problem: String?) -> String {
-        if let notice = state.notice { return notice }
-        let synced = localMode ? nil : model.sync.library.map { library in
-            let date = library.syncedAt
-            return "Synced " + (Calendar.current.isDateInToday(date)
-                ? date.formatted(date: .omitted, time: .shortened)
-                : date.formatted(.dateTime.month().day().hour().minute()))
+        if let notice = state.notice { return notice.text }
+        if let problem { return problem }
+        switch state.mode {
+        case .spells: return count == 1 ? "1 spell" : "\(count.formatted()) spells"
+        case .ideas: return count == 1 ? "1 idea" : "\(count.formatted()) ideas"
         }
-        if let problem {
-            // An old library stays on screen when sync fails, so its age matters.
-            guard model.sync.phase == .failed, let synced else { return problem }
-            return "\(problem) \(synced)."
-        }
-        let spells = count == 1 ? "1 spell" : "\(count.formatted()) spells"
-        if localMode { return "\(spells) · On this Mac" }
-        guard let synced else { return model.sync.status }
-        let progress = switch model.sync.phase {
-        case .synced: synced
-        case .connecting: "Refreshing…"
-        default: model.sync.status
-        }
-        return "\(spells) · \(progress)"
     }
 
     private func footer(count: Int) -> some View {
         let activePane = state.showsMetadata ? state.focusBeforeMetadata : focus
-        let problem = model.settingsError ?? model.preferences.warning ?? (localMode
-            ? model.local.warning : model.sync.cacheWarning ?? (model.sync.phase == .failed ? model.sync.status : nil))
+        let problem = model.settingsError ?? model.preferences.warning
+            ?? (state.mode == .spells ? model.library.warning : model.ideas.warning)
+        let writing = state.mode == .ideas && activePane == .preview
         let line = footerLine(count: count, problem: problem)
         return HStack(spacing: 16) {
             HStack(spacing: 6) {
@@ -710,12 +879,26 @@ struct LibraryView: View {
                     .monospacedDigit()
                     .lineLimit(1)
                     .help(line)
+                if state.notice?.offersUndo == true {
+                    // An edit or a new search removes this button, so ⌘Z still works in text.
+                    FooterButton(action: undoTrash) { Text("Undo").foregroundStyle(Color.brandText) }
+                        .keyboardShortcut("z")
+                        .help("Undo (⌘Z)")
+                }
             }
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .onHover { state.noticeHeld = $0 && state.notice != nil }
             Spacer()
             // Hints keep their full width. A long status shortens instead.
             HStack(spacing: 16) {
                 if count > 0 {
-                    if activePane == .search {
+                    if writing {
+                        HStack(spacing: 6) {
+                            KeyHint(keys: "⌘K")
+                            Text("Search")
+                        }
+                    } else if activePane == .search {
                         HStack(spacing: 6) {
                             KeyHint(keys: "↓")
                             Text("Navigate")
@@ -727,19 +910,24 @@ struct LibraryView: View {
                         }
                         HStack(spacing: 6) {
                             KeyHint(keys: activePane == .preview ? "←" : "→")
-                            Text(activePane == .preview ? "Spells" : "Read")
+                            Text(activePane == .preview ? "Spells" : state.mode == .spells ? "Read" : "Edit")
                         }
                     }
-                    HStack(spacing: 6) {
-                        KeyHint(keys: "↩")
+                    FooterButton(action: copyAndClose) {
+                        KeyHint(keys: writing ? "⌘↩" : "↩")
                         Text("Copy and close")
                     }
                 }
                 // The app delegate handles Escape.
-                HStack(spacing: 6) {
+                FooterButton(action: { model.close?() }) {
                     KeyHint(keys: "esc")
                     Text("Close")
                 }
+                FooterButton(action: { state.settings = true }) {
+                    Image(systemName: "gearshape").font(.uiBody)
+                }
+                .accessibilityLabel("Settings")
+                .help("Settings (⌘,)")
             }
             .fixedSize()
         }
@@ -751,7 +939,7 @@ struct LibraryView: View {
     }
 
     private func focusSearch() {
-        guard !state.settings, state.editor == nil else { return }
+        guard !state.settings else { return }
         if focus == .search, let editor = NSApp.keyWindow?.firstResponder as? NSTextView {
             editor.selectAll(nil)
         }
@@ -765,68 +953,62 @@ struct LibraryView: View {
         return view
     }
 
-    /// ⌘C copies the selected text first. A click on Copy always takes the full spell.
-    private func copySelectionOrSpell() {
+    /// ⌘C copies the selected text first. A click on Copy always takes the full text.
+    private func copySelectionOrEntry() {
         if NSApp.currentEvent?.type == .keyDown, let view = selectedTextView,
            NSApp.sendAction(#selector(NSText.copy(_:)), to: view, from: nil) {
             state.copied = nil
-            state.notice = "Copied selection"
+            state.notice = Notice("Copied selection")
         } else {
             copy()
         }
     }
 
     private func copy() {
-        guard let title = writeSpell() else { return }
+        guard let title = writeEntry() else { return }
         state.notice = nil
         // The light must cross the spell that was copied.
         state.release()
         state.copied = title
         state.copies += 1
+        state.finishedIdea = state.mode == .ideas
     }
 
     /// The panel closes at once, so the menu bar icon confirms the copy.
     private func copyAndClose() {
-        guard let title = writeSpell() else { return }
+        guard let title = writeEntry() else { return }
         AccessibilityNotification.Announcement("Copied \(title)").post()
+        state.finishedIdea = state.mode == .ideas
         model.closeAfterCopy?()
     }
 
-    /// Puts the previewed spell on the clipboard and returns its title. A notice tells of a failure.
-    private func writeSpell() -> String? {
-        guard !state.settings, state.editor == nil, let entry = state.picker.preview(in: entries) else { return nil }
+    /// Puts the previewed spell, or the prompt for the idea, on the clipboard and returns its title. A notice tells of a failure.
+    private func writeEntry() -> String? {
+        guard !state.settings, let entry = state.picker.preview(in: entries) else { return nil }
+        var text = entry.markdown
+        if state.mode == .ideas {
+            let idea = Idea(id: entry.id, text: entry.markdown)
+            guard !idea.isBlank else {
+                state.copied = nil
+                state.notice = Notice("Write the idea first.")
+                return nil
+            }
+            text = idea.prompt
+        }
         NSPasteboard.general.clearContents()
-        guard NSPasteboard.general.setString(entry.markdown, forType: .string) else {
+        guard NSPasteboard.general.setString(text, forType: .string) else {
             state.copied = nil
-            state.notice = "Couldn’t copy. Try again."
+            state.notice = Notice("Couldn’t copy. Try again.")
             return nil
         }
-        state.finishedQuery = state.picker.query
+        if state.mode == .spells { state.finishedQuery = state.picker.query }
         return entry.title
     }
 
     private func togglePin(_ entry: SkillPicker.Entry) {
         state.copied = nil
         let saved = model.setPinned(!entry.isPinned, entry.id)
-        state.notice = saved ? "\(entry.isPinned ? "Unpinned" : "Pinned") \(entry.title)" : nil
-    }
-
-    private func export(_ skill: LocalSkill) {
-        state.copied = nil
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = "SKILL.md"
-        panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
-        panel.directoryURL = URL.downloadsDirectory
-        panel.canCreateDirectories = true
-        panel.begin { result in
-            guard result == .OK, let url = panel.url else { return }
-            do {
-                try skill.markdown.write(to: url, atomically: true, encoding: .utf8)
-                state.notice = "Exported \(url.lastPathComponent)"
-            } catch {
-                state.notice = "Couldn’t export. Choose another folder."
-            }
-        }
+        state.notice = saved ? Notice("\(entry.isPinned ? "Unpinned" : "Pinned") \(entry.title)") : nil
     }
 }
 
@@ -838,6 +1020,56 @@ enum Layout {
     static let footerHeight: CGFloat = 36
     static let listInset: CGFloat = 12
     static let listFade: CGFloat = 24
+}
+
+/// Fills the detail pane when there is nothing to show.
+private struct EmptyDetail<Actions: View>: View {
+    let title: String
+    let symbol: String
+    var text: String?
+    @ViewBuilder let actions: () -> Actions
+
+    var body: some View {
+        ContentUnavailableView {
+            Label {
+                Text(title).font(.uiHeading).fontWeight(.regular).bold(false)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            } icon: {
+                Image(systemName: symbol)
+            }
+        } description: {
+            if let text { Text(text) }
+        } actions: {
+            HStack(spacing: 8, content: actions).buttonStyle(ActionButtonStyle())
+        }
+    }
+}
+
+/// A quiet text button in the footer. Its hover fill does not change the layout.
+private struct FooterButton<Label: View>: View {
+    @StateObject private var hover = HoverState()
+    let action: () -> Void
+    @ViewBuilder let label: () -> Label
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6, content: label)
+                .foregroundStyle(hover.inside ? Color.primary : .quietText)
+                .padding(.horizontal, 6)
+                .frame(minWidth: 26, minHeight: 24)
+                .background(Color.primary.opacity(hover.inside ? 0.08 : 0),
+                            in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                // The full height of the footer takes the click.
+                .frame(height: Layout.footerHeight)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .onHover { hover.inside = $0 }
+        .fixedSize()
+        .padding(.horizontal, -6)
+    }
 }
 
 struct KeyHint: View {
@@ -858,21 +1090,18 @@ struct KeyHint: View {
 private struct SpellByline: View {
     let author: String?
     let manualOnly: Bool
-    let stage: String?
 
     var body: some View {
-        if author != nil || manualOnly || stage != nil {
+        if author != nil || manualOnly {
             HStack(spacing: 0) {
                 if let author {
                     Text(verbatim: author).truncationMode(.tail).help(author)
-                    if manualOnly || stage != nil { dot }
+                    if manualOnly { Text(verbatim: " · ").fixedSize() }
                 }
                 if manualOnly {
                     Text("Manual only").fixedSize()
                         .help("Runs only when you call it by name.")
-                    if stage != nil { dot }
                 }
-                if let stage { Text(stage).fixedSize() }
             }
             .lineLimit(1)
             .font(.uiCaption)
@@ -880,58 +1109,52 @@ private struct SpellByline: View {
             .accessibilityElement(children: .combine)
         }
     }
-
-    private var dot: some View { Text(verbatim: " · ").fixedSize() }
 }
 
 private struct SkillRow: View {
-    @StateObject private var hover = HoverState()
     @ObservedObject private var covered: ListGlide.Covered
+    @ObservedObject private var hovered: ListGlide.Hovered
     let entry: SkillPicker.Entry
     let row: Int
     let previewed: Bool
     let listFocused: Bool
     let glide: ListGlide
+    /// Absent for rows that cannot be pinned.
+    let pin: (() -> Void)?
+    let copy: () -> Void
     let select: () -> Void
 
     init(entry: SkillPicker.Entry, row: Int, previewed: Bool, listFocused: Bool, glide: ListGlide,
-         select: @escaping () -> Void) {
+         pin: (() -> Void)?, copy: @escaping () -> Void, select: @escaping () -> Void) {
         self.entry = entry
         self.row = row
         self.previewed = previewed
         self.listFocused = listFocused
         self.glide = glide
+        self.pin = pin
+        self.copy = copy
         self.select = select
         covered = glide.covered
+        hovered = glide.hovered
     }
 
+    private static let pinWidth: CGFloat = 24
+
     private var selected: Bool { listFocused && covered.row == row }
+    private var isHovered: Bool { hovered.id == entry.id }
 
     private var fill: Color {
         // No animation, so the fill keeps up with a fast pointer.
-        Color.primary.opacity(hover.inside && covered.row != row ? 0.06 : 0)
+        Color.primary.opacity(isHovered && covered.row != row ? 0.06 : 0)
     }
 
     var body: some View {
         Button(action: select) {
             HStack(spacing: 8) {
                 Text(entry.title).font(.uiBody).lineLimit(1).truncationMode(.middle)
-                if entry.isPinned {
-                    Image(systemName: "pin.fill")
-                        .imageScale(.small)
-                        .font(.uiCaption)
-                        .foregroundStyle(selected ? Color.white : .quietText)
-                }
                 Spacer(minLength: 0)
-                // The highlight draws the hint here. All rows keep the space, so titles never change width.
-                ZStack(alignment: .trailing) {
-                    KeyHint(keys: "⌘C").hidden()
-                    if entry.local?.stage == .draft {
-                        Text("Draft").font(.uiCaption).foregroundStyle(Color.quietText)
-                            .opacity(covered.row == row ? 0 : 1)
-                    }
-                }
-                .fixedSize()
+                // The tools go here. All rows keep the space, so titles never change width.
+                KeyHint(keys: "⌘C").hidden().fixedSize().padding(.leading, pin == nil ? 0 : Self.pinWidth)
             }
             .padding(.horizontal, 8)
             .frame(height: ListGlide.rowHeight)
@@ -940,128 +1163,63 @@ private struct SkillRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { hover.inside = $0 && glide.pointerMoved }
         .focusable(false)
         .help(entry.title)
         .accessibilityLabel(entry.title)
-        .accessibilityValue([entry.isPinned ? "Pinned" : nil, entry.local?.stage.rawValue]
-            .compactMap { $0 }.joined(separator: ", "))
+        .accessibilityValue(entry.isPinned ? "Pinned" : "")
         .accessibilityAddTraits(previewed ? .isSelected : [])
+        .overlay(alignment: .trailing) { tools }
+        .onHover { glide.setPointer(in: entry.id, inside: $0) }
+        .onDisappear { glide.setPointer(in: entry.id, inside: false) }
+    }
+
+    /// The menu and the preview give the same actions to VoiceOver.
+    private var tools: some View {
+        HStack(spacing: 0) {
+            if let pin, entry.isPinned || isHovered {
+                RowTool(selected: selected, hoverEnabled: isHovered, action: pin) {
+                    Image(systemName: entry.isPinned ? "pin.fill" : "pin").imageScale(.small).frame(width: 12)
+                }
+                .help(entry.isPinned ? "Unpin" : "Pin")
+            } else if pin != nil {
+                Color.clear.frame(width: Self.pinWidth, height: 1).allowsHitTesting(false)
+            }
+            // The highlight draws the hint, so the two move together. This is only the click area.
+            RowTool(selected: selected, hoverEnabled: isHovered, action: copy) { KeyHint(keys: "⌘C").hidden() }
+                .help("Copy (⌘C)")
+                .allowsHitTesting(previewed)
+        }
+        .fixedSize()
+        .padding(.trailing, 2)
+        .accessibilityHidden(true)
     }
 }
 
-@MainActor
-private final class EditorState: ObservableObject {
-    @Published var item: LocalSkill
-    @Published var error: String?
-    @Published var confirmDelete = false
-    @Published var confirmDiscard = false
-    private let original: LocalSkill
+/// A small button at the end of a row.
+private struct RowTool<Label: View>: View {
+    @StateObject private var hover = HoverState()
+    let selected: Bool
+    let hoverEnabled: Bool
+    let action: () -> Void
+    @ViewBuilder let label: () -> Label
 
-    var changed: Bool { item != original }
-
-    init(_ item: LocalSkill) {
-        self.item = item
-        original = item
-    }
-}
-
-struct SkillEditor: View {
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.pixelLength) private var pixel
-    @StateObject private var state: EditorState
-    let store: LocalLibrary
-    let completion: (LocalSkill?) -> Void
-
-    private var isEditing: Bool { store.skills.contains { $0.id == state.item.id } }
-    private var savedName: String { store.skills.first { $0.id == state.item.id }?.name ?? state.item.name }
-
-    init(original: LocalSkill, store: LocalLibrary, completion: @escaping (LocalSkill?) -> Void) {
-        _state = StateObject(wrappedValue: EditorState(original))
-        self.store = store
-        self.completion = completion
-    }
+    private var isHovered: Bool { hover.inside && hoverEnabled }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(isEditing ? "Edit spell" : "New spell")
-                .font(.uiTitle)
-            HStack {
-                LabeledContent("Name") {
-                    TextField("Code review", text: $state.item.name)
-                        .textFieldStyle(.roundedBorder)
-                }
-                Picker("Stage", selection: $state.item.stage) {
-                    ForEach(LocalSkill.Stage.allCases) { value in Text(value.rawValue).tag(value) }
-                }
-                .fixedSize()
-            }
-            Text("SKILL.md").font(.uiBody)
-            TextEditor(text: $state.item.markdown)
-                .font(.uiEditor)
-                .accessibilityLabel("SKILL.md Markdown")
-                .thinScrollbars()
-                .padding(8)
-                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 8)
-                        .strokeBorder(.quaternary, lineWidth: pixel)
-                        .allowsHitTesting(false)
-                }
-            HStack {
-                if isEditing {
-                    Button("Delete…", role: .destructive) { state.confirmDelete = true }
-                }
-                // The error sits in the button row, so it does not resize the editor.
-                if let error = state.error {
-                    Label(error, systemImage: "exclamationmark.triangle")
-                        .font(.uiCaption)
-                        .foregroundStyle(Color.errorText)
-                        .lineLimit(2)
-                        .help(error)
-                }
-                Spacer()
-                Button("Cancel") {
-                    if state.changed { state.confirmDiscard = true } else { dismiss() }
-                }
-                .keyboardShortcut(.cancelAction)
-                .alert("Discard changes?", isPresented: $state.confirmDiscard) {
-                    Button("Discard changes", role: .destructive) { dismiss() }
-                    Button("Keep editing", role: .cancel) {}
-                } message: {
-                    Text("You can’t undo this.")
-                }
-                Button("Save") {
-                    do {
-                        completion(try store.save(state.item))
-                        dismiss()
-                    } catch {
-                        state.error = error.message(or: "Couldn’t save. Check disk space.")
-                    }
-                }
-                .buttonStyle(ActionButtonStyle(.primary))
-                .keyboardShortcut(.defaultAction)
-            }
-            .buttonStyle(ActionButtonStyle())
+        Button(action: action) {
+            label()
+                .font(.uiCaption)
+                .foregroundStyle(selected ? Color.white : isHovered ? .primary : .quietText)
+                .padding(.horizontal, 6)
+                .frame(height: 22)
+                .background((selected ? Color.white : .primary).opacity(isHovered ? (selected ? 0.18 : 0.08) : 0),
+                            in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                .frame(height: ListGlide.rowHeight)
+                .contentShape(Rectangle())
         }
-        .alert("Delete “\(savedName)”?", isPresented: $state.confirmDelete) {
-            Button("Delete spell", role: .destructive) {
-                do {
-                    try store.delete(state.item.id)
-                    completion(nil)
-                    dismiss()
-                } catch {
-                    state.error = error.message(or: "Couldn’t delete. Try again.")
-                }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("You can’t undo this.")
-        }
-        .padding(20)
-        .frame(width: 600, height: 420)
-        // Escape must go through Cancel, so it cannot drop changes.
-        .interactiveDismissDisabled(state.changed)
+        .buttonStyle(.plain)
+        .focusable(false)
+        .onHover { hover.inside = $0 }
     }
 }
 #endif

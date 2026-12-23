@@ -4,8 +4,8 @@ import SwiftUI
 
 /// A 32 pt button that takes clicks in a 40 pt area. Keep 8 pt between buttons so areas never overlap.
 struct ActionButtonStyle: PrimitiveButtonStyle {
-    /// `icon` has no fill until the pointer is over it.
-    enum Kind { case primary, secondary, icon }
+    /// The icon kinds have no fill until the pointer is over them. `quietIcon` is also muted until then.
+    enum Kind { case primary, secondary, icon, quietIcon }
 
     fileprivate static let hitMargin: CGFloat = 4
     private let kind: Kind
@@ -41,19 +41,20 @@ private struct ActionButtonBody: View {
     let kind: ActionButtonStyle.Kind
     let configuration: ButtonStyleConfiguration
 
-    private var iconOnly: Bool { kind == .icon }
+    private var iconOnly: Bool { kind == .icon || kind == .quietIcon }
     private var hovered: Bool { hover.inside && enabled }
 
     private var fill: Color {
         switch kind {
         case .primary: .brandFill
         case .secondary: Color.primary.opacity(hovered ? 0.15 : 0.08)
-        case .icon: Color.primary.opacity(hovered ? 0.1 : 0)
+        case .icon, .quietIcon: Color.primary.opacity(hovered ? 0.1 : 0)
         }
     }
 
     private var foreground: Color {
         if kind == .primary { return .white }
+        if kind == .quietIcon, !hovered { return .quietText }
         return configuration.role == .destructive ? .red : .primary
     }
 

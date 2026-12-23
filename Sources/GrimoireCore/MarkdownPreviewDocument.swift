@@ -2,8 +2,8 @@
 import Foundation
 
 package struct MarkdownPreviewDocument: Sendable {
-    package struct Block: Identifiable, Sendable {
-        package enum Kind: Sendable {
+    package struct Block: Identifiable, Equatable, Sendable {
+        package enum Kind: Equatable, Sendable {
             case paragraph, heading(Int), code(language: String?), rule, table([[AttributedString]])
         }
 

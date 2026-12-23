@@ -22,8 +22,14 @@ final class ListGlide: NSObject {
         @Published fileprivate(set) var row = 0
     }
 
+    /// The single row allowed to show hover UI. Cleared while scrolling so pins do not flash past a still pointer.
+    @MainActor final class Hovered: ObservableObject {
+        @Published fileprivate(set) var id: String?
+    }
+
     let highlight = Highlight()
     let covered = Covered()
+    let hovered = Hovered()
     private(set) var row = 0
     var onArrival: () -> Void = {}
 
@@ -32,20 +38,50 @@ final class ListGlide: NSObject {
     private var scroll: SpringGlide?
     private var link: CADisplayLink?
     private var lastFrame: CFTimeInterval = 0
-    private var pointerAtKeyPress: NSPoint?
+    private var lastScrollY: CGFloat = 0
+    private var hoverGate = HoverGate()
+    private nonisolated(unsafe) var mouseMonitor: Any?
 
     var isMoving: Bool { link != nil }
 
-    /// False while the list moves under a still pointer, so rows do not flash.
-    var pointerMoved: Bool { pointerAtKeyPress != NSEvent.mouseLocation }
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+        if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
+    }
 
     func attach(_ view: NSScrollView) {
         guard view !== scrollView else { return }
         NotificationCenter.default.removeObserver(self)
         scrollView = view
+        lastScrollY = view.contentView.bounds.minY
+        view.contentView.postsBoundsChangedNotifications = true
         // The trackpad always wins over a key scroll.
-        NotificationCenter.default.addObserver(self, selector: #selector(releaseScroll),
+        NotificationCenter.default.addObserver(self, selector: #selector(liveScrollStarted),
                                                name: NSScrollView.willStartLiveScrollNotification, object: view)
+        NotificationCenter.default.addObserver(self, selector: #selector(liveScrollEnded),
+                                               name: NSScrollView.didEndLiveScrollNotification, object: view)
+        NotificationCenter.default.addObserver(self, selector: #selector(boundsChanged),
+                                               name: NSView.boundsDidChangeNotification, object: view.contentView)
+    }
+
+    func setPointer(in id: String, inside: Bool) {
+        if inside {
+            if hoverGate.isSuppressed {
+                let pointer = NSEvent.mouseLocation
+                hoverGate.pointerMoved(x: pointer.x, y: pointer.y, at: CACurrentMediaTime())
+                if !hoverGate.isSuppressed { stopMouseMonitor() }
+            }
+            hoverGate.pointerEntered(id)
+        } else {
+            hoverGate.pointerExited(id)
+        }
+        syncHover()
+    }
+
+    func clearHover() {
+        hoverGate.reset()
+        syncHover()
+        stopMouseMonitor()
     }
 
     /// Returns false when the row is too far to follow by eye. Then the caller must leap.
@@ -55,7 +91,7 @@ final class ListGlide: NSObject {
         let target = CGFloat(row) * Self.pitch
         guard abs(target - mark.position) < clip.bounds.height else { return false }
         self.row = row
-        pointerAtKeyPress = NSEvent.mouseLocation
+        suppressHover()
         mark.aim(at: target)
 
         let heading = scroll?.target ?? clip.bounds.minY
@@ -76,6 +112,7 @@ final class ListGlide: NSObject {
 
     /// Moves to the row at once, and scrolls the list to it.
     func leap(to row: Int) {
+        suppressHover()
         jump(to: row)
         guard let scrollView else { return }
         let clip = scrollView.contentView
@@ -92,7 +129,60 @@ final class ListGlide: NSObject {
         finish()
     }
 
-    @objc private func releaseScroll() { scroll = nil }
+    @objc private func liveScrollStarted() {
+        scroll = nil
+        let pointer = NSEvent.mouseLocation
+        hoverGate.setLiveScrolling(true, pointerX: pointer.x, pointerY: pointer.y, at: CACurrentMediaTime())
+        syncHover()
+        startMouseMonitor()
+    }
+
+    @objc private func liveScrollEnded() {
+        let pointer = NSEvent.mouseLocation
+        hoverGate.setLiveScrolling(false, pointerX: pointer.x, pointerY: pointer.y, at: CACurrentMediaTime())
+        syncHover()
+    }
+
+    @objc private func boundsChanged() {
+        guard let clip = scrollView?.contentView else { return }
+        let y = clip.bounds.minY
+        guard abs(y - lastScrollY) >= 0.25 else { return }
+        lastScrollY = y
+        suppressHover()
+    }
+
+    private func suppressHover() {
+        let pointer = NSEvent.mouseLocation
+        hoverGate.scrolled(pointerX: pointer.x, pointerY: pointer.y, at: CACurrentMediaTime())
+        syncHover()
+        startMouseMonitor()
+    }
+
+    private func handleMouseMoved() {
+        let pointer = NSEvent.mouseLocation
+        hoverGate.pointerMoved(x: pointer.x, y: pointer.y, at: CACurrentMediaTime())
+        syncHover()
+        if !hoverGate.isSuppressed { stopMouseMonitor() }
+    }
+
+    private func syncHover() {
+        if hovered.id != hoverGate.hoveredID { hovered.id = hoverGate.hoveredID }
+    }
+
+    private func startMouseMonitor() {
+        guard mouseMonitor == nil else { return }
+        scrollView?.window?.acceptsMouseMovedEvents = true
+        mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { [weak self] event in
+            MainActor.assumeIsolated { self?.handleMouseMoved() }
+            return event
+        }
+    }
+
+    private func stopMouseMonitor() {
+        guard let mouseMonitor else { return }
+        NSEvent.removeMonitor(mouseMonitor)
+        self.mouseMonitor = nil
+    }
 
     @objc private func frame(_ link: CADisplayLink) {
         // A late frame must not cause a jump.

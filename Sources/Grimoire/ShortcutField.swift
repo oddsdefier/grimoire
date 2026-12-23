@@ -25,6 +25,18 @@ struct ShortcutField: View {
                     .foregroundStyle(recorder.problem ?? model.shortcutError == nil ? Color.quietText : .errorText)
             }
             Spacer()
+            Button("Turn off shortcut", systemImage: "xmark") {
+                recorder.stop()
+                _ = model.setShortcut(.off)
+            }
+            .buttonStyle(ActionButtonStyle(.quietIcon))
+            .help("Turn off shortcut")
+            // The recorder takes Delete for the same job. Focus must not start on this button.
+            .focusable(false)
+            // The space stays, so the form does not move.
+            .opacity(model.shortcut.isOff ? 0 : 1)
+            .disabled(model.shortcut.isOff)
+            .accessibilityHidden(model.shortcut.isOff)
             Button { recorder.toggle(model) } label: {
                 // The hidden title keeps the button from shrinking while it records.
                 ZStack {

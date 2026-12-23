@@ -5,15 +5,12 @@ import GrimoireCore
 import Observation
 import ServiceManagement
 import SwiftUI
-import UniformTypeIdentifiers
 
 @MainActor @Observable
 final class AppModel {
-    let sync: LibrarySync
-    let local: LocalLibrary
+    let library: SkillFolder
+    let ideas: IdeaStore
     let preferences: Preferences
-    var sources: [Source] { preferences.sources }
-    var active: String { preferences.activeID }
     var shortcut: Shortcut { preferences.shortcut }
     var shortcutError: String?
     var settingsError: String?
@@ -22,25 +19,15 @@ final class AppModel {
     var settingsRequest = 0
     @ObservationIgnored var configureShortcut: ((Shortcut) -> Bool)?
     @ObservationIgnored var closeAfterCopy: (() -> Void)?
+    @ObservationIgnored var close: (() -> Void)?
 
     init() {
         let directory = URL.applicationSupportDirectory.appending(path: "Grimoire", directoryHint: .isDirectory)
-        sync = LibrarySync(cacheDirectory: directory.appending(path: "RemoteSnapshots"))
-        local = LocalLibrary(directory: directory.appending(path: "LocalSkills"))
+        library = SkillFolder(directory: FileManager.default.homeDirectoryForCurrentUser
+            .appending(path: ".agents/skills", directoryHint: .isDirectory))
+        ideas = IdeaStore(directory: directory.appending(path: "Ideas", directoryHint: .isDirectory))
         preferences = Preferences(file: directory.appending(path: "Settings.json"))
         launchAtLogin = SMAppService.mainApp.status == .enabled
-        sync.choose(preferences.activeSource)
-    }
-
-    func select(_ id: String) {
-        guard active != id else { return }
-        do {
-            try preferences.select(id)
-            sync.choose(preferences.activeSource)
-            settingsError = nil
-        } catch {
-            settingsError = preferences.warning ?? error.message(or: "Couldn’t switch library. Check disk space.")
-        }
     }
 
     /// Returns false if the pin is not saved. The footer then shows the error.
@@ -50,21 +37,9 @@ final class AppModel {
             settingsError = nil
             return true
         } catch {
-            settingsError = preferences.warning ?? error.message(or: "Couldn’t save the pin. Check disk space.")
+            settingsError = preferences.warning ?? "Couldn’t save the pin. Check disk space."
             return false
         }
-    }
-
-    func save(_ source: Source) throws {
-        try preferences.save(source)
-        sync.choose(preferences.activeSource)
-    }
-
-    func remove(_ source: Source) throws {
-        let wasActive = active == source.id
-        try preferences.remove(source.id)
-        if wasActive { sync.choose(nil) }
-        try sync.clearCache(for: source)
     }
 
     func pauseShortcut() { _ = configureShortcut?(.off) }
@@ -85,7 +60,7 @@ final class AppModel {
             return true
         } catch {
             pauseShortcut()
-            shortcutError = preferences.warning ?? error.message(or: "Couldn’t save the shortcut. Check disk space.")
+            shortcutError = preferences.warning ?? "Couldn’t save the shortcut. Check disk space."
             return false
         }
     }
@@ -140,6 +115,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// The app that gets the keyboard back when the panel closes.
     private var lastApp: NSRunningApplication?
     private var iconReset: Task<Void, Never>?
+    private var closedAt: TimeInterval?
     private let signature: OSType = 0x4752494d
 
     func applicationWillFinishLaunching(_ notification: Notification) {
@@ -177,6 +153,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 return false
             } ? nil : event
         }
+        model.close = { [weak self] in self?.closePanel() }
         model.closeAfterCopy = { [weak self] in
             self?.closePanel()
             self?.showCopied()
@@ -252,7 +229,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     func popoverDidShow(_ notification: Notification) { updateEscapeKey() }
-    func popoverDidClose(_ notification: Notification) { updateEscapeKey() }
+    func popoverDidClose(_ notification: Notification) {
+        closedAt = ProcessInfo.processInfo.systemUptime
+        updateEscapeKey()
+    }
 
     /// Sends Escape to the key window. A sheet or a small popover then closes before the panel.
     private func sendEscape() {
@@ -318,12 +298,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
-    @objc private func woke(_ notification: Notification) { model.sync.refresh() }
+    @objc private func woke(_ notification: Notification) { model.library.refresh() }
 
     @objc private func clickItem() {
         let event = NSApp.currentEvent
         guard event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true, let button = item.button else {
-            return togglePopover()
+            if !Click.closed(at: closedAt) { togglePopover() }
+            return
         }
         popover.performClose(nil)
         let menu = NSMenu()
@@ -379,7 +360,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let style = NSMutableParagraphStyle()
         style.alignment = .center
         NSApp.orderFrontStandardAboutPanel(options: [.credits: NSAttributedString(
-            string: "Your agent skills, one keystroke away.\nMade by Jeffry James Paner.\nOpen source under the MIT License.",
+            string: "Every agent skill, ready to paste.\nMade by Jeffry James Paner.\nOpen source under the MIT License.",
             attributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.labelColor, .paragraphStyle: style]
         )])
     }
@@ -415,6 +396,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         view.window?.makeKey()
         // AppKit hides an open sheet with the panel, but does not show it again.
         if let sheet = view.window?.attachedSheet, !sheet.isVisible { sheet.makeKeyAndOrderFront(nil) }
+        model.library.refresh()
+        model.ideas.reload()
         model.focusRequest += 1
     }
 }

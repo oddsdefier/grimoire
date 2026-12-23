@@ -17,20 +17,24 @@ extension Font {
     /// Sheet titles.
     static let uiTitle = Font.system(size: 20)
 
-    /// The spell editor.
-    static let uiEditor = Font.system(size: 13, design: .monospaced)
-
     /// Spell text. It matches the rows beside it.
     static let reading = Font.system(size: 13)
     static let readingStrong = Font.system(size: 13, weight: .medium)
     static let readingCode = Font.system(size: 12, design: .monospaced)
-    static func readingHeading(_ level: Int, design: Font.Design = .default) -> Font {
+}
+
+/// The same spell text sizes for AppKit.
+extension NSFont {
+    static var reading: NSFont { NSFont.systemFont(ofSize: 13) }
+    static var readingStrong: NSFont { NSFont.systemFont(ofSize: 13, weight: .medium) }
+    static var readingCode: NSFont { NSFont.monospacedSystemFont(ofSize: 12, weight: .regular) }
+    static func readingHeading(_ level: Int) -> NSFont {
         let size: CGFloat = switch level {
         case 1: 17
         case 2: 15
         default: 13
         }
-        return .system(size: size, weight: .medium, design: design)
+        return .systemFont(ofSize: size, weight: .medium)
     }
 }
 

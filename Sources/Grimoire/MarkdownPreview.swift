@@ -230,77 +230,27 @@ struct MarkdownPreview: View {
 
     var body: some View {
         ReadingScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
                 if let text = document.header.description {
                     SpellDescription(text: text, state: description)
-                        .padding(.bottom, 16)
+                        .padding(.bottom, 20)
                 }
-                ForEach(document.blocks.indices, id: \.self) { index in
-                    let block = document.blocks[index]
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        if block.listDepth > 0 {
-                            Text(block.marker ?? "")
-                                .monospacedDigit()
-                                .foregroundStyle(Color.quietText)
-                                .frame(minWidth: 18, alignment: .trailing)
-                        }
-                        content(block)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .padding(.leading, CGFloat(max(0, min(block.listDepth, 5) - 1)) * 14)
-                    .padding(.leading, block.quoteDepth > 0 ? 10 : 0)
-                    .overlay(alignment: .leading) {
-                        if block.quoteDepth > 0 {
-                            Rectangle().fill(.quaternary).frame(width: 2)
-                                .allowsHitTesting(false)
-                                .accessibilityHidden(true)
-                        }
-                    }
-                    .padding(.leading, CGFloat(max(0, min(block.quoteDepth, 5) - 1)) * 10)
-                    .padding(.top, index == 0 ? 0 : gap(before: block, after: document.blocks[index - 1]))
-                }
+                SpellText(blocks: document.blocks)
             }
-            .font(.reading)
-            // The font adds its own leading, so this gives about 1.5 lines.
-            .lineSpacing(4)
-            .textSelection(.enabled)
             .frame(maxWidth: 540, alignment: .leading)
             .padding(.horizontal, 20)
             .padding(.vertical, 16)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
+}
 
-    /// Items in one list sit close together; headings get more room above than below.
-    private func gap(before block: MarkdownPreviewDocument.Block, after previous: MarkdownPreviewDocument.Block) -> CGFloat {
-        if case .heading = block.kind { return 20 }
-        if case .heading = previous.kind { return 6 }
-        if block.listDepth > 0 && previous.listDepth > 0 { return 4 }
-        return 10
-    }
+struct SpellTable: View {
+    let rows: [[AttributedString]]
 
-    @ViewBuilder private func content(_ block: MarkdownPreviewDocument.Block) -> some View {
-        switch block.kind {
-        case .paragraph:
-            inline(block.text)
-        case .heading(let level):
-            inline(block.text, code: Font.readingHeading(level, design: .monospaced), strong: nil)
-                .font(Font.readingHeading(level))
-                .lineSpacing(1)
-                .accessibilityAddTraits(.isHeader)
-        case .code(let language):
-            let value = String(block.text.characters)
-            CodeSample(text: value.hasSuffix("\n") ? String(value.dropLast()) : value, language: language)
-        case .rule:
-            Divider()
-        case .table(let rows):
-            table(rows)
-        }
-    }
-
-    @ViewBuilder private func table(_ rows: [[AttributedString]]) -> some View {
+    var body: some View {
         let columns = rows.first?.count ?? 0
-        let body = VStack(spacing: 0) {
+        let grid = VStack(spacing: 0) {
             ForEach(rows.indices, id: \.self) { row in
                 if row > 0 { Divider() }
                 HStack(alignment: .top, spacing: 0) {
@@ -320,26 +270,26 @@ struct MarkdownPreview: View {
 
         Group {
             if columns > 2 {
-                WideTable(width: CGFloat(columns) * 180) { body }
+                WideTable(width: CGFloat(columns) * 180) { grid }
             } else {
-                body
+                grid
             }
         }
         .background(.quaternary.opacity(0.25))
         .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 
-    private func inline(_ content: AttributedString, code: Font = .readingCode, strong: Font? = .readingStrong) -> Text {
+    private func inline(_ content: AttributedString) -> Text {
         var text = content
         for (intent, range) in content.runs[\.inlinePresentationIntent] {
             guard let intent else { continue }
             // The system draws strong text as bold. Medium is lighter.
             if intent.contains(.stronglyEmphasized) {
                 text[range].inlinePresentationIntent = intent.subtracting(.stronglyEmphasized)
-                if let strong { text[range].font = strong }
+                text[range].font = .readingStrong
             }
             if intent.contains(.code) {
-                text[range].font = code
+                text[range].font = .readingCode
                 text[range].backgroundColor = .primary.opacity(0.1)
             }
         }
@@ -366,7 +316,7 @@ private final class CodeSampleState: ObservableObject {
     }
 }
 
-private struct CodeSample: View {
+struct CodeSample: View {
     let text: String
     let language: String?
     @StateObject private var state = CodeSampleState()
@@ -377,8 +327,14 @@ private struct CodeSample: View {
             HStack(spacing: 0) {
                 Text(syntax.label)
                 Spacer(minLength: 8)
-                Button("Copy code", systemImage: state.copied ? "checkmark" : "doc.on.doc", action: copy)
-                    .buttonStyle(ActionButtonStyle(.icon))
+                Button(action: copy) {
+                    Label {
+                        Text("Copy code")
+                    } icon: {
+                        CopyMark(copied: state.copied)
+                    }
+                }
+                .buttonStyle(ActionButtonStyle(.quietIcon))
                 .help("Copy code")
                 .accessibilityLabel("Copy \(syntax.label) code")
             }

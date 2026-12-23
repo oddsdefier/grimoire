@@ -38,4 +38,35 @@ struct SpellMark: View {
             .accessibilityHidden(true)
     }
 }
+
+/// Two round cards, 13 pt wide. They give way to a check after a copy.
+/// The system copy symbols have sharp corners.
+struct CopyMark: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let copied: Bool
+
+    var body: some View {
+        ZStack {
+            Self.cards.fill().frame(width: 13, height: 13)
+                .opacity(copied ? 0 : 1)
+                .scaleEffect(copied && !reduceMotion ? 0.8 : 1)
+            Image(systemName: "checkmark")
+                .font(.system(size: 13))
+                .foregroundStyle(Color.brandMark)
+                .opacity(copied ? 1 : 0)
+                .scaleEffect(copied || reduceMotion ? 1 : 0.8)
+        }
+        .accessibilityHidden(true)
+    }
+
+    private static let cards: Path = {
+        func card(_ rect: CGRect, _ radius: CGFloat) -> Path { Path(roundedRect: rect, cornerRadius: radius, style: .continuous) }
+        let front = card(CGRect(x: 0, y: 4, width: 9, height: 9), 3)
+        // The cut is 1 pt wider than the front card, so a gap keeps the two apart.
+        let cut = card(CGRect(x: -1, y: 3, width: 11, height: 11), 4)
+        var cards = card(CGRect(x: 4, y: 0, width: 9, height: 9), 3).subtracting(cut)
+        cards.addPath(front)
+        return cards
+    }()
+}
 #endif

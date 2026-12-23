@@ -1,3 +1,5 @@
+import Foundation
+
 /// The global shortcut that opens and closes the panel.
 public struct Shortcut: Equatable, Sendable {
     public struct Modifiers: OptionSet, Codable, Sendable {
@@ -68,7 +70,7 @@ extension Shortcut: Codable {
             case "⌥⌘K": self.init(code: 40, modifiers: [.option, .command], key: "K")
             case "⌥⌘J": self.init(code: 38, modifiers: [.option, .command], key: "J")
             case "Off": self = .off
-            default: throw SourceError.invalidResponse
+            default: throw CocoaError(.coderReadCorrupt)
             }
             return
         }

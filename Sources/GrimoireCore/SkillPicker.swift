@@ -2,23 +2,19 @@ import Foundation
 
 package struct SkillPicker {
     package enum Library {
-        case local([LocalSkill])
-        case remote([Skill])
+        case spells([Skill])
+        case ideas([Idea])
     }
 
     package struct Entry: Identifiable {
         package let id: String
         package let title: String
         package let markdown: String
-        package var local: LocalSkill?
         package var isPinned = false
     }
 
     package var query = "" {
         didSet { if query != oldValue { selectedID = nil } }
-    }
-    package var stage: LocalSkill.Stage? {
-        didSet { if stage != oldValue { selectedID = nil } }
     }
     package var selectedID: String?
 
@@ -26,19 +22,23 @@ package struct SkillPicker {
 
     package init() {}
 
-    /// Each word must be in the name or the description, in any order.
+    /// Each word must be in the text of an idea, in any order.
+    /// The selected idea always stays, so an edit never removes it from the list.
+    ///
+    /// For spells, each word must be in the name or the description.
     /// Names that start with the search come first, then other name matches, then description matches.
     /// Pinned skills lead each group.
     package func results(in library: Library, pins: Set<String> = []) -> [Entry] {
         var entries: [Entry]
-        switch library {
-        case .remote(let skills):
-            entries = skills.map { Entry(id: $0.id, title: $0.id, markdown: $0.markdown) }
-        case .local(let skills):
-            entries = skills.filter { stage == nil || $0.stage == stage }
-                .map { Entry(id: $0.id.uuidString, title: $0.name, markdown: $0.markdown, local: $0) }
-        }
         let words = query.split(whereSeparator: \.isWhitespace)
+        switch library {
+        case .spells(let skills):
+            entries = skills.map { Entry(id: $0.id, title: $0.id, markdown: $0.markdown) }
+        case .ideas(let ideas):
+            return ideas.filter { idea in
+                idea.id == selectedID || words.allSatisfy { idea.text.localizedCaseInsensitiveContains($0) }
+            }.map { Entry(id: $0.id, title: $0.title, markdown: $0.text) }
+        }
         if !pins.isEmpty {
             for index in entries.indices { entries[index].isPinned = pins.contains(entries[index].id) }
             entries = entries.filter(\.isPinned) + entries.filter { !$0.isPinned }
