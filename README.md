@@ -16,7 +16,7 @@ Grimoire requires macOS 14 or newer on Apple silicon.
 1. Download the disk image from the [latest release](https://github.com/oddsdefier/grimoire/releases/latest).
 2. Open it and drag Grimoire to Applications.
 3. Open Grimoire. macOS blocks the first launch because the app is not notarized.
-4. Open **System Settings → Privacy & Security** and click **Open Anyway**.
+4. In System Settings, open **Privacy & Security** and click **Open Anyway**.
 
 ## Spells
 
@@ -31,7 +31,7 @@ Type part of a name or description, with words in any order. Name matches come f
 | **↑** **↓** | Move through the list, or scroll the spell |
 | **→** **←** | Read the spell, or return to the list |
 | **Return** | Copy the full `SKILL.md` and close |
-| **⌘C** | Copy and stay open. Copies only the selected text, if any |
+| **⌘C** | Copy the selected text, or the full `SKILL.md`, and stay open |
 | **⌘I** | Show metadata |
 | **⇧⌘R** | Turn reading mode on or off |
 | **Escape** | Close |
@@ -73,6 +73,21 @@ bash scripts/package-mac.sh   # Build the app and its disk image
 ```
 
 Builds are ad hoc signed. To use your own identity, set `GRIMOIRE_SIGN_IDENTITY`.
+
+## Contribute
+
+Turn on the Git hooks once per clone:
+
+```sh
+git config core.hooksPath .githooks
+```
+
+The hooks scan each commit for secrets if you have `gitleaks`. They run the tests before each push.
+
+Write commit messages and pull request titles as lowercase [Conventional Commits](https://www.conventionalcommits.org/), such as `fix: keep the draft when a save fails`.
+
+GitHub checks the title, body, and commit messages of each pull request. It runs the macOS tests and build after the merge.
+To test a branch before the merge, run `gh workflow run ci.yml --ref <branch>`.
 
 ## Release
 

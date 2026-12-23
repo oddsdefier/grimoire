@@ -1,9 +1,10 @@
 name: CI
 
+# This runs after a merge, not on pull requests. Start it by hand to test a branch.
 on:
-  pull_request:
   push:
     branches: [main]
+    paths-ignore: ["**.md"]
   workflow_dispatch:
 
 permissions:
