@@ -1,0 +1,3 @@
+#!/bin/sh
+# Pull requests do not run the tests, so run them here.
+exec swift test --quiet
