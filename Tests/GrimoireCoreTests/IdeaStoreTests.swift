@@ -158,6 +158,48 @@ struct IdeaStoreTests {
         #expect(store().ideas.map(\.text) == ["Do not lose me"])
     }
 
+    @Test func aMissingFolderOnlyWarnsAfterAnIdeaWasSaved() throws {
+        defer { try? FileManager.default.removeItem(at: base) }
+        let ideas = store()
+        _ = ideas.create()
+        ideas.reload()
+        #expect(ideas.warning == nil)
+        let id = ideas.create("Original")
+        try FileManager.default.moveItem(at: folder, to: bin)
+        ideas.reload()
+        #expect(ideas.ideas == [Idea(id: id, text: "Original")])
+        #expect(ideas.warning != nil)
+        #expect(ideas.isReadOnly(id))
+        try FileManager.default.moveItem(at: bin, to: folder)
+        ideas.reload()
+        #expect(ideas.warning == nil)
+        #expect(!ideas.isReadOnly(id))
+    }
+
+    @Test func reloadKeepsTheLastReadableIdeaUntilItsFileRecovers() throws {
+        defer { try? FileManager.default.removeItem(at: base) }
+        let ideas = store()
+        let id = ideas.create("Original")
+        let file = folder.appending(path: id + ".md")
+        try Data([0xff]).write(to: file)
+        ideas.reload()
+        #expect(ideas.ideas == [Idea(id: id, text: "Original")])
+        #expect(ideas.warning != nil)
+        #expect(ideas.isReadOnly(id))
+        ideas.update(id, text: "Overwrite")
+        #expect(throws: CocoaError.self) { try ideas.delete(id) }
+        #expect(try Data(contentsOf: file) == Data([0xff]))
+
+        try Data("Recovered".utf8).write(to: file)
+        ideas.reload()
+        #expect(ideas.ideas == [Idea(id: id, text: "Recovered")])
+        #expect(ideas.warning == nil)
+        #expect(!ideas.isReadOnly(id))
+        try FileManager.default.removeItem(at: file)
+        ideas.reload()
+        #expect(ideas.ideas.isEmpty)
+    }
+
     @Test func reloadFindsOutsideChangesAndSkipsUnreadableFiles() throws {
         defer { try? FileManager.default.removeItem(at: base) }
         let ideas = store()

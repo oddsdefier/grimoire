@@ -494,12 +494,21 @@ struct LibraryView: View {
         focus = .results
     }
 
+    @ViewBuilder private func sidebarRows<Rows: View>(count: Int, @ViewBuilder rows: () -> Rows) -> some View {
+        // Build short lists in full when switching from a scrolled list.
+        if CGFloat(count) * (ListGlide.rowHeight + ListGlide.rowGap) <= Self.size.height {
+            VStack(spacing: ListGlide.rowGap, content: rows)
+        } else {
+            LazyVStack(spacing: ListGlide.rowGap, content: rows)
+        }
+    }
+
     private func sidebar(_ results: [SkillPicker.Entry], previewID: String?) -> some View {
         let previewRow = results.firstIndex { $0.id == previewID }
         return VStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(spacing: ListGlide.rowGap) {
+                    sidebarRows(count: results.count) {
                         ForEach(Array(results.enumerated()), id: \.element.id) { row, entry in
                             SkillRow(entry: entry, row: row, previewed: row == previewRow,
                                      listFocused: focus == .results, glide: state.glide,
@@ -519,6 +528,7 @@ struct LibraryView: View {
                                 }
                                 if state.mode == .ideas {
                                     Button("Move to Trash", systemImage: "trash") { trash(entry) }
+                                        .disabled(model.ideas.isReadOnly(entry.id))
                                 } else {
                                     Button(entry.isPinned ? "Unpin" : "Pin",
                                            systemImage: entry.isPinned ? "pin.slash" : "pin") { togglePin(entry) }
@@ -724,6 +734,7 @@ struct LibraryView: View {
                 Spacer(minLength: 12)
                 // A double-click must not remove the next idea too.
                 Button("Move to Trash", systemImage: "trash") { if !Click.isRepeat { trash(entry) } }
+                    .disabled(model.ideas.isReadOnly(entry.id))
                     .accessibilityLabel("Move to Trash")
                     .help("Move to Trash (⌘⌫ in the list)")
                 copyButton("Copy prompt")
@@ -763,6 +774,7 @@ struct LibraryView: View {
             }
             .id(entry.id)
             .focused($focus, equals: .preview)
+            .disabled(model.ideas.isReadOnly(entry.id))
             .accessibilityLabel("Idea")
             .background {
                 // Return adds a line here, so the editor needs its own copy command.
