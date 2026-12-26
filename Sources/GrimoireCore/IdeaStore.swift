@@ -41,6 +41,9 @@ public final class IdeaStore {
     /// Newest first. An edit does not change the order.
     public private(set) var ideas: [Idea] = []
     public var warning: String? {
+        if !unsaved.isEmpty && hasStoredFiles && !FileManager.default.fileExists(atPath: directory.path) {
+            return "Unsaved. Restore the Ideas folder and reopen the panel."
+        }
         if !unsaved.isEmpty { return "Couldn’t save the idea. Check disk space." }
         return !unreadable.isEmpty || folderError ? "Couldn’t read some ideas." : nil
     }
@@ -50,6 +53,7 @@ public final class IdeaStore {
     private let now: () -> Date
     /// Ideas with text that is not on disk yet, because a save failed.
     private var unsaved: Set<Idea.ID> = []
+    private var hasStoredFiles = false
     private var folderError = false
     private var unreadable: Set<Idea.ID> = []
 
@@ -90,6 +94,7 @@ public final class IdeaStore {
             }
             return
         }
+        hasStoredFiles = !files.isEmpty
         folderError = false
         unreadable.removeAll()
         var found: [Idea] = []
@@ -167,9 +172,13 @@ public final class IdeaStore {
             return
         }
         do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
-                                                    attributes: [.posixPermissions: 0o700])
+            // A replacement folder would hide the saved ideas on the next reload.
+            if !hasStoredFiles {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                        attributes: [.posixPermissions: 0o700])
+            }
             try Data(idea.text.utf8).write(to: file(idea.id), options: .atomic)
+            hasStoredFiles = true
             unsaved.remove(idea.id)
         } catch {
             unsaved.insert(idea.id)

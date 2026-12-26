@@ -176,6 +176,25 @@ struct IdeaStoreTests {
         #expect(!ideas.isReadOnly(id))
     }
 
+    @Test func newDraftWaitsForTheMissingIdeasFolder() throws {
+        defer { try? FileManager.default.removeItem(at: base) }
+        let ideas = store()
+        let original = ideas.create("Original")
+        try FileManager.default.moveItem(at: folder, to: bin)
+        ideas.reload()
+        let draft = ideas.create("Draft")
+        ideas.reload()
+        #expect(ideas.ideas.map(\.id) == [draft, original])
+        #expect(ideas.isReadOnly(original))
+        #expect(ideas.warning?.contains("Restore the Ideas folder") == true)
+        try #require(!FileManager.default.fileExists(atPath: folder.path))
+
+        try FileManager.default.moveItem(at: bin, to: folder)
+        ideas.reload()
+        #expect(ideas.warning == nil)
+        #expect(store().ideas.map(\.text) == ["Draft", "Original"])
+    }
+
     @Test func reloadKeepsTheLastReadableIdeaUntilItsFileRecovers() throws {
         defer { try? FileManager.default.removeItem(at: base) }
         let ideas = store()
