@@ -1,100 +1,42 @@
-<img src="packaging/Grimoire.png" width="128" alt="Grimoire icon">
+<img src="packaging/Grimoire.png" width="96" alt="Grimoire icon">
 
 # Grimoire
 
-**Every agent skill, ready to paste.**
-
-Grimoire is a macOS menu bar app. Press **⌥⌘G**, find a skill, press **Return**, and paste it to your agent.
-
-- **Spells** are the skills in `~/.agents/skills`. Grimoire never writes there.
-- **Ideas** are notes for skills you want an agent to build.
+Grimoire puts your agent skills in the Mac menu bar. Press **⌥⌘G**, search by name or description, then press **Return** to copy the full `SKILL.md`. Paste it into your agent's chat.
 
 ## Install
 
-Grimoire requires macOS 14 or newer on Apple silicon.
+You need macOS 14 or later on Apple silicon.
 
-1. Download the disk image from the [latest release](https://github.com/oddsdefier/grimoire/releases/latest).
-2. Open it and drag Grimoire to Applications.
-3. Open Grimoire. macOS blocks the first launch because the app is not notarized.
-4. In System Settings, open **Privacy & Security** and click **Open Anyway**.
+1. [Download the latest disk image](https://github.com/oddsdefier/grimoire/releases/latest).
+2. Open the disk image and drag Grimoire to Applications.
+3. Open Grimoire. If macOS blocks it, go to **System Settings → Privacy & Security** and click **Open Anyway**. Grimoire is not notarized.
 
-## Spells
+## Spells and ideas
 
-Grimoire reads each `SKILL.md` one folder below `~/.agents/skills`. The list updates when the files change.
+**Spells** lists the skills in `~/.agents/skills`. Grimoire watches this folder for changes and never writes to it. Pin a spell to keep it at the top.
 
-Type part of a name or description, with words in any order. Name matches come first.
+**Ideas** holds notes for new skills. Press **⌘N** to write an idea. Press **⌘Return** to copy a prompt that asks your agent to check for similar skills before it builds one.
 
-| Key | Action |
-| --- | --- |
-| **⌥⌘G** | Open or close Grimoire |
-| **⌘K** | Search |
-| **↑** **↓** | Move through the list, or scroll the spell |
-| **→** **←** | Read the spell, or return to the list |
-| **Return** | Copy the full `SKILL.md` and close |
-| **⌘C** | Copy the selected text, or the full `SKILL.md`, and stay open |
-| **⌘I** | Show metadata |
-| **⇧⌘R** | Turn reading mode on or off |
-| **Escape** | Close |
+Grimoire saves each idea as you type in `~/Library/Application Support/Grimoire/Ideas`.
 
-With the mouse, double-click a spell to copy it and close. To keep a spell at the top, point to it and click the pin.
-
-**Manual only** means the agent never starts the spell by itself. Call it by name.
-
-To show an author, add `author: Name` to the metadata in `SKILL.md`.
-
-## Ideas
-
-Grimoire saves an idea as you type. The first line is the title.
-
-| Key | Action |
-| --- | --- |
-| **⌘1** **⌘2** | Show Spells or Ideas |
-| **⌘N** | Start an idea |
-| **⌘Return** | Copy the idea as a prompt and close |
-| **⌘Delete** | Move the idea to the Trash, from the list |
-| **⌘Z** | Undo the delete while the message shows |
-
-Paste the prompt to your agent. It tells the agent to check your existing skills first, then create the new one.
-
-Ideas are Markdown files in `~/Library/Application Support/Grimoire/Ideas`.
-
-## Settings
-
-Press **⌘,** to change the shortcut, show Grimoire in the Dock, or launch it at login.
+Press **⌘1** for Spells, **⌘2** for Ideas, or **⌘,** to change the global shortcut.
 
 ## Build
 
-You need Swift 6 (Xcode 16 or newer).
+Use Swift 6 with Xcode 16 or later.
 
 ```sh
-swift test                    # Run the tests
-bash scripts/build-mac.sh     # Build dist/Grimoire.app
-bash scripts/package-mac.sh   # Build the app and its disk image
+swift test
+bash scripts/package-mac.sh
 ```
 
-Builds are ad hoc signed. To use your own identity, set `GRIMOIRE_SIGN_IDENTITY`.
+The script puts the app and disk image in `dist/`. Set `GRIMOIRE_SIGN_IDENTITY` to use your own signing identity.
 
 ## Contribute
 
-Turn on the Git hooks once per clone:
+Run `git config core.hooksPath .githooks` once per clone. Use lowercase [Conventional Commits](https://www.conventionalcommits.org/) for commits and pull request titles.
 
-```sh
-git config core.hooksPath .githooks
-```
+To release, update both versions in `packaging/Info.plist` and add notes to [CHANGELOG.md](CHANGELOG.md). Push the matching `v<version>` tag. GitHub Actions tests, packages, and publishes the app.
 
-The hooks scan each commit for secrets if you have `gitleaks`. They run the tests before each push.
-
-Write commit messages and pull request titles as lowercase [Conventional Commits](https://www.conventionalcommits.org/), such as `fix: keep the draft when a save fails`.
-
-GitHub checks the title, body, and commit messages of each pull request. It runs the macOS tests and build after the merge.
-To test a branch before the merge, run `gh workflow run ci.yml --ref <branch>`.
-
-## Release
-
-1. Set both version numbers in `packaging/Info.plist`.
-2. Add a `## <version>` section to `CHANGELOG.md`.
-3. Push a `v<version>` tag. GitHub Actions tests, builds, and publishes the release.
-
-## License
-
-[MIT](LICENSE). Made by Jeffry James Paner.
+[MIT license](LICENSE)

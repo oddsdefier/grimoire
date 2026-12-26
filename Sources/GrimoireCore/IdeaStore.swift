@@ -41,8 +41,11 @@ public final class IdeaStore {
     /// Newest first. An edit does not change the order.
     public private(set) var ideas: [Idea] = []
     public var warning: String? {
+        if !unsaved.isEmpty && hasStoredFiles && !FileManager.default.fileExists(atPath: directory.path) {
+            return "Unsaved. Restore the Ideas folder and reopen the panel."
+        }
         if !unsaved.isEmpty { return "Couldn’t save the idea. Check disk space." }
-        return hasUnreadable ? "Couldn’t read some ideas." : nil
+        return !unreadable.isEmpty || folderError ? "Couldn’t read some ideas." : nil
     }
 
     private let directory: URL
@@ -50,7 +53,10 @@ public final class IdeaStore {
     private let now: () -> Date
     /// Ideas with text that is not on disk yet, because a save failed.
     private var unsaved: Set<Idea.ID> = []
-    private var hasUnreadable = false
+    private var hasStoredFiles = false
+    private var folderError = false
+    private var unreadable: Set<Idea.ID> = []
+
     /// The last idea that `delete` removed, and its file in the Trash.
     @ObservationIgnored private var deleted: (idea: Idea, file: URL?)?
 
@@ -69,6 +75,8 @@ public final class IdeaStore {
         reload()
     }
 
+    public func isReadOnly(_ id: Idea.ID) -> Bool { unreadable.contains(id) }
+
     /// Reads the files again. Text that is not on disk yet stays, and its save runs again.
     public func reload() {
         for idea in ideas where unsaved.contains(idea.id) { save(idea) }
@@ -79,12 +87,16 @@ public final class IdeaStore {
                 at: directory, includingPropertiesForKeys: nil, options: .skipsHiddenFiles
             ).filter { $0.pathExtension == "md" }
         } catch {
-            // No folder means no ideas yet. After any other error, the ideas on screen stay.
-            hasUnreadable = FileManager.default.fileExists(atPath: directory.path)
-            if !hasUnreadable { ideas = kept }
+            // A new library has no folder. Keep saved ideas if the folder disappears.
+            folderError = (error as? CocoaError)?.code != .fileReadNoSuchFile
+            for idea in ideas where !idea.isBlank && !unsaved.contains(idea.id) {
+                unreadable.insert(idea.id)
+            }
             return
         }
-        hasUnreadable = false
+        hasStoredFiles = !files.isEmpty
+        folderError = false
+        unreadable.removeAll()
         var found: [Idea] = []
         for file in files {
             let id = file.deletingPathExtension().lastPathComponent
@@ -92,7 +104,8 @@ public final class IdeaStore {
             if let text = try? String(contentsOf: file, encoding: .utf8) {
                 found.append(Idea(id: id, text: text))
             } else {
-                hasUnreadable = true
+                unreadable.insert(id)
+                if let previous = ideas.first(where: { $0.id == id }) { found.append(previous) }
             }
         }
         ideas = (kept + found).sorted { $0.id > $1.id }
@@ -112,7 +125,8 @@ public final class IdeaStore {
     }
 
     public func update(_ id: Idea.ID, text: String) {
-        guard let index = ideas.firstIndex(where: { $0.id == id }), ideas[index].text != text else { return }
+        guard !isReadOnly(id), let index = ideas.firstIndex(where: { $0.id == id }),
+              ideas[index].text != text else { return }
         ideas[index].text = text
         save(ideas[index])
     }
@@ -144,6 +158,7 @@ public final class IdeaStore {
 
     /// Moves the file to the Trash and returns its new place.
     private func remove(_ id: Idea.ID) throws -> URL? {
+        guard !isReadOnly(id) else { throw CocoaError(.fileReadUnknown) }
         let file = file(id)
         let trashed = FileManager.default.fileExists(atPath: file.path) ? try trash(file) : nil
         unsaved.remove(id)
@@ -157,9 +172,13 @@ public final class IdeaStore {
             return
         }
         do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
-                                                    attributes: [.posixPermissions: 0o700])
+            // A replacement folder would hide the saved ideas on the next reload.
+            if !hasStoredFiles {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                        attributes: [.posixPermissions: 0o700])
+            }
             try Data(idea.text.utf8).write(to: file(idea.id), options: .atomic)
+            hasStoredFiles = true
             unsaved.remove(idea.id)
         } catch {
             unsaved.insert(idea.id)
