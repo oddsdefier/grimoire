@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.1
+
+- Grimoire keeps the last readable copy of an idea on screen if its file or folder becomes unavailable. It blocks edits and deletion until it can read the file again.
+- Grimoire draws all rows in short lists when you switch between Spells and Ideas.
+
 ## 0.3.0
 
 First public release.
